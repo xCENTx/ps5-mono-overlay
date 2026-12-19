@@ -1,0 +1,350 @@
+// Host-only test of the renderer's retained widgets and lifecycle.
+#include "ps5-overlay.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <limits>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+struct MonoDomain {};
+struct MonoAssembly {};
+struct MonoImage {};
+struct MonoClass { std::string name; };
+struct MonoType { int type; };
+struct MonoMethodSignature { unsigned count; MonoType type; };
+struct MonoMethod { std::string name; MonoClass* cls; MonoMethodSignature sig; };
+struct MonoProperty { MonoMethod getter, setter; };
+struct MonoArray {};
+struct MonoString {};
+
+struct MonoObject
+{
+    std::string type, name, text;
+    float x = 0, y = 0, width = 0, height = 0;
+    MonoObject* parent = nullptr;
+    std::vector<MonoObject*> children;
+    std::vector<unsigned char> bytes;
+    unsigned char value[32] = {};
+    int fontSize = 0;
+    float rgba[4] = {};
+};
+
+namespace
+{
+    MonoDomain dom;
+    MonoAssembly assembly;
+    MonoImage image;
+    MonoObject rootA, rootB, scene, error;
+    MonoObject* currentRoot = &rootA;
+    bool attached = true, failRemove = false, failAppend = false, failSetter = false;
+    unsigned appendCount = 0, setCount = 0, failAppendAfter = 0;
+    std::map<std::string, MonoClass> classes;
+    std::map<std::string, MonoMethod> methods;
+    std::map<std::string, MonoProperty> props;
+    std::map<std::uint32_t, MonoObject*> handles;
+    std::vector<std::unique_ptr<MonoObject>> objects;
+    std::uint32_t nextHandle = 1;
+
+    MonoObject* New(const std::string& type)
+    {
+        objects.push_back(std::make_unique<MonoObject>());
+        objects.back()->type = type;
+        return objects.back().get();
+    }
+
+    void FontCtor(void* p, int size, int, int) { std::memcpy(p, &size, sizeof size); }
+    void ColorCtor(void* p, float r, float g, float b, float a)
+    {
+        float rgba[] = {r, g, b, a}; std::memcpy(p, rgba, sizeof rgba);
+    }
+}
+
+extern "C"
+{
+    MonoDomain* mono_domain_get() { return attached ? &dom : nullptr; }
+    MonoAssembly* mono_domain_assembly_open(MonoDomain*, const char*) { return &assembly; }
+    MonoImage* mono_assembly_get_image(MonoAssembly*) { return &image; }
+    MonoClass* mono_class_from_name(MonoImage*, const char*, const char* name)
+    {
+        return &classes.try_emplace(name, MonoClass{name}).first->second;
+    }
+    MonoMethod* mono_class_get_method_from_name(MonoClass* c, const char* name, int n)
+    {
+        auto key = c->name + ":" + name + ":" + std::to_string(n);
+        return &methods.try_emplace(key, MonoMethod{name, c, {static_cast<unsigned>(n), {0}}}).first->second;
+    }
+    MonoProperty* mono_class_get_property_from_name(MonoClass* c, const char* name)
+    {
+        auto key = c->name + ":" + name;
+        return &props.try_emplace(key, MonoProperty{{"get_" + std::string(name), c, {0, {0}}},
+            {"set_" + std::string(name), c, {1, {0}}}}).first->second;
+    }
+    MonoMethod* mono_property_get_get_method(MonoProperty* p) { return &p->getter; }
+    MonoMethod* mono_property_get_set_method(MonoProperty* p) { return &p->setter; }
+    MonoString* mono_string_new(MonoDomain*, const char* text) { auto o = New("String"); o->text = text; return reinterpret_cast<MonoString*>(o); }
+    MonoObject* mono_object_new(MonoDomain*, MonoClass* c) { return New(c->name); }
+    void* mono_object_unbox(MonoObject* o) { return o->value; }
+    void* mono_compile_method(MonoMethod* m)
+    {
+        if (m->cls->name == "UIFont") return reinterpret_cast<void*>(&FontCtor);
+        if (m->cls->name == "UIColor") return reinterpret_cast<void*>(&ColorCtor);
+        return nullptr;
+    }
+    std::uint32_t mono_gchandle_new(MonoObject* o, int pinned)
+    {
+        assert(o && pinned == 1); auto id = nextHandle++; handles[id] = o; return id;
+    }
+    MonoObject* mono_gchandle_get_target(std::uint32_t id) { return handles.at(id); }
+    void mono_gchandle_free(std::uint32_t id) { assert(handles.erase(id) == 1); }
+    MonoMethod* mono_class_get_methods(MonoClass* c, void** it)
+    {
+        if (*it) return nullptr;
+        *it = c;
+        if (c->name == "Texture2D")
+        {
+            auto m = mono_class_get_method_from_name(c, ".ctor", 2); m->sig.type.type = 0x1d; return m;
+        }
+        if (c->name == "ImageAsset") return mono_class_get_method_from_name(c, ".ctor", 1);
+        return nullptr;
+    }
+    const char* mono_method_get_name(MonoMethod* m) { return m->name.c_str(); }
+    MonoMethodSignature* mono_method_signature(MonoMethod* m) { return &m->sig; }
+    unsigned mono_signature_get_param_count(MonoMethodSignature* s) { return s->count; }
+    MonoType* mono_signature_get_params(MonoMethodSignature* s, void**) { return &s->type; }
+    int mono_type_get_type(MonoType* t) { return t->type; }
+    char* mono_type_get_name(MonoType*)
+    {
+        constexpr char name[] = "Sce.PlayStation.Core.Graphics.Texture";
+        auto out = static_cast<char*>(std::malloc(sizeof name)); std::memcpy(out, name, sizeof name); return out;
+    }
+    void mono_free(void* p) { std::free(p); }
+    MonoClass* mono_get_byte_class() { return mono_class_from_name(&image, "System", "Byte"); }
+    MonoArray* mono_array_new(MonoDomain*, MonoClass*, std::uintptr_t size)
+    {
+        auto o = New("Array"); o->bytes.resize(size); return reinterpret_cast<MonoArray*>(o);
+    }
+    char* mono_array_addr_with_size(MonoArray* a, int, std::uintptr_t index)
+    {
+        return reinterpret_cast<char*>(reinterpret_cast<MonoObject*>(a)->bytes.data() + index);
+    }
+    MonoObject* mono_runtime_invoke(MonoMethod* m, void* raw, void** args, MonoObject** exception)
+    {
+        auto o = static_cast<MonoObject*>(raw);
+        *exception = nullptr;
+        if (m->name == "FindContainerSceneByPath") return currentRoot ? &scene : nullptr;
+        if (m->name == "get_RootWidget") return currentRoot;
+        if (m->name == "AppendChild")
+        {
+            if (failAppend || (failAppendAfter && --failAppendAfter == 0))
+            { failAppend = false; *exception = &error; return nullptr; }
+            auto child = static_cast<MonoObject*>(args[0]);
+            assert(!child->parent); o->children.push_back(child); child->parent = o; ++appendCount;
+        }
+        else if (m->name == "RemoveFromParent")
+        {
+            if (failRemove) { *exception = &error; return nullptr; }
+            if (o->parent)
+            {
+                auto& list = o->parent->children;
+                list.erase(std::remove(list.begin(), list.end(), o), list.end()); o->parent = nullptr;
+            }
+        }
+        else if (m->name == ".ctor" && m->cls->name == "Texture2D")
+        {
+            auto bytes = static_cast<MonoObject*>(args[0]);
+            assert(bytes->bytes.size() == 1108 && bytes->bytes[0] == 0x89 && bytes->bytes[1] == 'P');
+            o->bytes = bytes->bytes;
+        }
+        else if (m->name == ".ctor" && m->cls->name == "ImageAsset")
+        {
+            o->bytes = static_cast<MonoObject*>(args[0])->bytes;
+        }
+        else if (m->name.starts_with("set_"))
+        {
+            if (failSetter) { failSetter = false; *exception = &error; return nullptr; }
+            assert(o && args && args[0]); ++setCount;
+            if (m->name == "set_X") o->x = *static_cast<float*>(args[0]);
+            if (m->name == "set_Y") o->y = *static_cast<float*>(args[0]);
+            if (m->name == "set_Width") o->width = *static_cast<float*>(args[0]);
+            if (m->name == "set_Height") o->height = *static_cast<float*>(args[0]);
+            if (m->name == "set_Text") o->text = static_cast<MonoObject*>(args[0])->text;
+            if (m->name == "set_Name") o->name = static_cast<MonoObject*>(args[0])->text;
+            if (m->name == "set_Image") o->bytes = static_cast<MonoObject*>(args[0])->bytes;
+            if (m->name == "set_Font") std::memcpy(&o->fontSize, args[0], sizeof o->fontSize);
+            if (m->name == "set_TextColor") std::memcpy(o->rgba, args[0], sizeof o->rgba);
+        }
+        return nullptr;
+    }
+}
+
+
+bool RenderDemo(bool visible, unsigned selected, bool enabled);
+bool ShutdownDemo();
+
+namespace
+{
+    using namespace NF::Overlay;
+
+    std::uint32_t Be32(const std::vector<unsigned char>& data, unsigned at)
+    {
+        return (std::uint32_t(data.at(at)) << 24) | (std::uint32_t(data.at(at+1)) << 16)
+            | (std::uint32_t(data.at(at+2)) << 8) | data.at(at+3);
+    }
+
+    void CheckPng(const MonoObject* rect, Color color)
+    {
+        const auto& png = rect->bytes;
+        assert(png.size() == 1108);
+        for (unsigned pos = 8; pos < png.size();)
+        {
+            unsigned n = Be32(png, pos); pos += 4;
+            std::uint32_t crc = 0xffffffffu;
+            for (unsigned i = pos; i < pos + 4 + n; ++i)
+            {
+                crc ^= png.at(i);
+                for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+            }
+            assert((crc ^ 0xffffffffu) == Be32(png, pos + n + 4));
+            std::string type(reinterpret_cast<const char*>(png.data() + pos), 4);
+            unsigned body = pos + 4;
+            if (type == "IHDR")
+            {
+                assert(Be32(png, body) == 16 && Be32(png, body + 4) == 16);
+            }
+            if (type == "IDAT")
+            {
+                assert(n == 1051 && png.at(body) == 0x78 && png.at(body+1) == 0x01);
+                assert(png.at(body+2) == 1);
+                assert((png.at(body+3) | (png.at(body+4) << 8)) == 1040);
+                std::uint32_t a = 1, b = 0;
+                unsigned idx = body + 7;
+                for (unsigned y = 0; y < 16; ++y)
+                {
+                    assert(png.at(idx++) == 0);
+                    for (unsigned x = 0; x < 16; ++x)
+                    {
+                        assert(png.at(idx++) == color.r); assert(png.at(idx++) == color.g);
+                        assert(png.at(idx++) == color.b); assert(png.at(idx++) == color.a);
+                    }
+                }
+                for (unsigned i = body + 7; i < idx; ++i) { a = (a + png.at(i)) % 65521; b = (b + a) % 65521; }
+                assert(Be32(png, idx) == ((b << 16) | a));
+            }
+            pos += n + 8;
+        }
+    }
+
+    void SubmitPair(bool reverse, Color color, const char* text, int fontSize)
+    {
+        assert(BeginFrame());
+        if (reverse) assert(DrawText("text", 10, 20, text, fontSize, color));
+        assert(DrawRect("background", 5, 10, 120, 100, color));
+        if (!reverse) assert(DrawText("text", 10, 20, text, fontSize, color));
+        assert(EndFrame());
+    }
+}
+
+int main()
+{
+    using namespace NF::Overlay;
+    assert(!EndFrame() && GetLastError() == Error::FrameNotOpen);
+    assert(BeginFrame());
+    assert(!BeginFrame() && GetLastError() == Error::FrameAlreadyOpen);
+    CancelFrame();
+
+    attached = false;
+    assert(!RenderDemo(true, 0, false) && GetLastError() == Error::RuntimeUnavailable);
+    attached = true;
+    assert(RenderDemo(true, 0, false));
+    assert(rootA.children.size() == 6 && handles.size() == 7);
+    assert(rootA.children[2]->text == "NightFyre Overlay" && rootA.children[2]->fontSize == 24);
+    CheckPng(rootA.children[0], {17,23,31,242});
+    CheckPng(rootA.children[1], {37,86,148,255});
+    unsigned initialAppends = appendCount, initialSets = setCount;
+    assert(RenderDemo(true, 0, false));
+    assert(appendCount == initialAppends && setCount == initialSets);
+    assert(RenderDemo(true, 1, true));
+    assert(appendCount == initialAppends && rootA.children[1]->y == 168);
+    assert(rootA.children[3]->text == "Demo option: ON");
+
+    // Invalid frames don't replace the last valid widget tree.
+    assert(BeginFrame());
+    assert(DrawRect("duplicate", 0, 0, 10, 10, {}));
+    assert(!DrawText("duplicate", 0, 0, "empty") && GetLastError() == Error::DuplicateId);
+    assert(!EndFrame() && GetLastError() == Error::DuplicateId && rootA.children.size() == 6);
+    assert(BeginFrame());
+    assert(!DrawRect("invalid", 0, 0, -1, 10, {}) && GetLastError() == Error::InvalidArgument);
+    assert(!EndFrame() && rootA.children.size() == 6);
+    assert(BeginFrame());
+    assert(!DrawText("nan", std::numeric_limits<float>::quiet_NaN(), 0, "test"));
+    CancelFrame();
+
+    // Any ID, geometry, RGBA, text, font size and submission order work.
+    Color red{240, 30, 10, 140}, green{21, 222, 77, 220};
+    SubmitPair(false, red, "First", 18);
+    assert(rootA.children.size() == 2 && rootA.children[0]->name == "nf_overlay_background");
+    CheckPng(rootA.children[0], red);
+    initialAppends = appendCount;
+    auto originalRect = rootA.children[0];
+    SubmitPair(false, green, "Changed", 32);
+    assert(appendCount == initialAppends && rootA.children[0] == originalRect);
+    CheckPng(rootA.children[0], green);
+    assert(rootA.children[1]->text == "Changed" && rootA.children[1]->fontSize == 32);
+    assert(rootA.children[1]->rgba[1] == green.g / 255.0f);
+    SubmitPair(true, green, "Changed", 32);
+    assert(rootA.children.size() == 2 && rootA.children[0]->type == "Label");
+
+    // Scene replacement, empty frames, cleanup failures.
+    currentRoot = &rootB;
+    SubmitPair(true, green, "Changed", 32);
+    assert(rootA.children.empty() && rootB.children.size() == 2);
+    assert(RenderDemo(false, 0, false) && rootB.children.empty() && handles.empty());
+    assert(RenderDemo(true, 0, false));
+
+    failRemove = true;
+    assert(!ShutdownDemo() && GetLastError() == Error::CleanupPending && !handles.empty());
+    failRemove = false;
+    assert(ShutdownDemo() && rootB.children.empty() && handles.empty());
+
+    failAppend = true;
+    assert(!RenderDemo(true, 0, false) && GetLastError() == Error::NativeCallFailed && handles.empty());
+    failAppendAfter = 3;
+    assert(!RenderDemo(true, 0, false) && GetLastError() == Error::NativeCallFailed);
+    assert(rootB.children.empty() && handles.empty());
+    assert(RenderDemo(true, 0, false));
+    failSetter = true;
+    assert(!RenderDemo(true, 1, true) && GetLastError() == Error::NativeCallFailed);
+    assert(rootB.children.empty() && handles.empty());
+    assert(RenderDemo(true, 0, false));
+    currentRoot = nullptr;
+    assert(!RenderDemo(true, 0, false) && GetLastError() == Error::SceneUnavailable && handles.empty());
+    currentRoot = &rootB;
+
+    // Max command count is bounded; exceeding it rejects the entire frame.
+    assert(BeginFrame());
+    for (unsigned i = 0; i < MaxCommands; ++i)
+    {
+        char id[24] = {}; std::snprintf(id, sizeof id, "item_%u", i);
+        assert(DrawText(id, 0, float(i), "test"));
+    }
+    assert(!DrawText("too_many", 0, 0, "test") && GetLastError() == Error::CapacityExceeded);
+    assert(!EndFrame() && rootB.children.empty() && handles.empty());
+    assert(BeginFrame());
+    for (unsigned i = 0; i < MaxCommands; ++i)
+    {
+        char id[24] = {}; std::snprintf(id, sizeof id, "item_%u", i);
+        assert(DrawText(id, 0, float(i), "test"));
+    }
+    assert(EndFrame() && rootB.children.size() == MaxCommands && handles.size() == MaxCommands + 1);
+    assert(Shutdown());
+    assert(rootB.children.empty() && handles.empty());
+    std::cout << "PASS: reusable draw API, cached updates, arbitrary RGBA PNGs, validation, ordering, scene change, cleanup, bounded capacity\n";
+}

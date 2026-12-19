@@ -1,0 +1,11 @@
+build/
+lib/
+*.o
+*.obj
+*.a
+*.lib
+*.exe
+*.elf
+*.so
+.vscode/
+.idea/
