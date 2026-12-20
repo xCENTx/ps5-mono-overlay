@@ -98,13 +98,13 @@ PS dismissal was subsequently verified on console. In capture mode `PollInput`
 hides on PS or Create/Share (`0x00000001`, see [Octet pad mapping](https://github.com/sub0x00001/octet/blob/main/src/pad.h))
 press edges, using the existing hide and guarded restoration path rather than
 querying system UI status. Neither system button is intercepted. Create/Share
-dismissal still needs console validation on 13.60.
+dismissal was also confirmed on the console.
 
 This is the focus-transfer part of Kabuki, **not its ShellUI key-event gate**.
 It is restricted to the exact 13.60 fingerprint profile. Home/system dialogs
 are not supported by exclusive mode; the opening chord can reach the game
 before transfer, and system UI input is not explicitly suppressed.
-The focus path is awaiting hardware validation. Use a safe game scene
+The focus path was validated on 13.60. Use a safe game scene
 and verify controller return on hide and close; do not force-kill the
 consumer while it holds focus. Recovery from whole-process termination
 may require reboot. Drawing and ordinary read-only input remain available
@@ -152,6 +152,24 @@ The library automatically prepares its own data directory on first
 ```
 
 See [USAGE.md](USAGE.md) for the exact API contract, migration and recovery behavior.
+
+### Host and consumer lifecycle
+
+The host is intentionally reusable for the life of the console boot.
+`Shutdown()` removes widgets, disables input and restores controller focus;
+the standalone client also registers normal-return/exit cleanup. A later
+client obtains the lock and sends a fresh `Hello` to clean abandoned UI
+before reusing the host. `attempt.lock` now records a boot-scoped lifetime
+stamp using the SDK's kernel-session value and monotonic uptime. If no
+resident host answers and a new boot can be verified, initialization clears
+only its known stale runtime files and starts a fresh host. If identity is
+uncertain, it refuses to start a duplicate host. Old unversioned markers
+can be upgraded by a live Hello or by a one-time runtime archive after reboot.
+
+`make lifecycle-demo` builds `bin/NightFyreLifecycleDemo.elf`, a short
+normal-return test that intentionally omits `Shutdown()`. Run in a safe
+game scene: its menu should disappear and focus should return automatically.
+The reboot recovery and normal-return cleanup still need console testing.
 
 ## Validation and first hardware test
 

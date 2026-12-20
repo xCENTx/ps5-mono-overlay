@@ -4,7 +4,7 @@ Include `ps5-overlay.hpp` and link the default `libps5-overlay.a`.
 
 | Function | Contract |
 | --- | --- |
-| Initialize() | Acquire the exclusive local client lock, reuse a compatible live host or start the host once on firmware 13.60. A new client cleans up abandoned widgets first. |
+| Initialize() | Acquire the exclusive local client lock, reuse a compatible live host and clean abandoned widgets, or recover stale runtime files after a verified new boot. |
 | PollInput(input) | Opt in to digital controller snapshots; poll on the consumer thread, preferably before starting a frame. |
 | SetInputCapture(enabled) | Opt in/out while hidden; native game controller-focus lease is acquired on successful display and released on hide/close. |
 | HasInputCapture() | Reports the guardian's most recent verified held state. |
@@ -98,7 +98,7 @@ ownership are stored separately, as in Kabuki.
 `Button::PS` (`0x00010000`) was confirmed in a raw pad trace on 13.60 and
 PS dismissal was tested on the console. `Button::Share` (DualSense Create)
 (`0x00000001`) follows the [Octet pad mapping](https://github.com/sub0x00001/octet/blob/main/src/pad.h)
-and is awaiting a 13.60 hardware check.
+and its dismissal behavior was also confirmed on the console.
 When capture is active, either press edge takes priority over other menu inputs:
 `PollInput` clears the returned input, hides the widgets, and invokes normal
 conditional focus restoration. On success it returns false with
@@ -128,8 +128,8 @@ and must be hardware-tested in a safe/paused game scene.
 specified bits from an application-owned input copy without changing
 native focus.
 
-After a full reboot, archive the previous overlay's dedicated directory
-before deploying v0.3.0. The new wire version refuses to reuse v0.2.0
+When upgrading from v0.2.0, after a full reboot archive the previous overlay's dedicated directory
+before deploying v0.3.0. The wire version refuses to reuse v0.2.0
 hosts rather than stacking another renderer. The shared frameworks parent
 and other libraries should be left untouched.
 
@@ -153,17 +153,39 @@ about the new directory).
 
 ## Restart and recovery
 
-- First Initialize creates an attempt marker in a dedicated runtime folder.
-- Later clients must receive a fresh Hello response. The library does not
-  blindly load another image if it cannot establish that the existing host
-  is live. A crashed host or a stale marker fails closed.
-- The original one-attempt marker is intentionally retained even when
-  Shutdown succeeds. If there is no live host after a full console reboot,
-  archive the logs and remove only the dedicated
-  `/data/NightFyre Frameworks/ps5-mono-overlay/` directory after reboot, then retry. Never
-  delete the lock while the previous session may still be active.
-- No ShellUI event gate, autoload, system-file persistence or automatic
-  reboot is included. No line/circle methods yet.
+- Normal `Shutdown()` closes the consumer: widgets removed, pad lease
+  disabled, controller focus restored and client lock released. The host
+  stays resident for reuse, as intended. Explicit `Shutdown()` is still
+  recommended for error handling; on normal return/exit the library also
+  attempts it automatically, with retries for pending focus restoration.
+- A subsequent `Initialize()` acquires the exclusive client lock, then asks
+  any previous host to remove abandoned UI and reset logical session state
+  via a fresh `Hello`. An acknowledgement is required before reuse.
+- Before a host start, the client atomically stores a versioned, checked
+  lifetime stamp in `runtime/attempt.lock`. It refreshes the stamp after
+  a successful Hello and Close. The SDK's kernel-session base tag and
+  monotonic uptime detect a changed boot; wall-clock timestamps and PID
+  equality alone are not used to decide whether an old host is gone.
+- If no host answers and a new boot is verified, only known stale runtime
+  files are removed (including `renderer.pid` and the old attempt stamp).
+  The `client.lock` inode, assets and logs are preserved. A new resident
+  host is then started. If the same-boot host is unresponsive, the stamp is
+  absent/corrupt, or boot evidence is ambiguous, initialization fails safely
+  instead of introducing a duplicate renderer.
+- **One-time migration:** a live host from the old v0.3 development build
+  can acknowledge Hello and get a new stamp without a reboot. If the
+  zero-byte legacy attempt marker is left after a reboot, the library
+  cannot prove its age: rename only `runtime` to `runtime-old` after a
+  confirmed full reboot, with no payload running. This preserves the logs
+  and assets. Do not rename or delete runtime while a host could be active.
+- `make lifecycle-demo` tests return from main without explicit Shutdown.
+  It displays a small menu in a safe game scene, then returns normally.
+  Expect `Overlay: automatic unload cleanup complete; resident host retained.`
+- Forced process termination can bypass both normal cleanup and the focus
+  guardian. A subsequent Hello removes abandoned widgets, but the library
+  cannot guarantee restoration of a killed consumer's controller lease.
+  Reboot if focus cannot be restored normally.
 
-This conservative recovery boundary is deliberate until the consolidated
-build is verified on the real console.
+No ShellUI event gate, autoload, system-file persistence or automatic
+reboot is included. No line/circle methods yet. The new recovery and
+normal-return paths require console validation.

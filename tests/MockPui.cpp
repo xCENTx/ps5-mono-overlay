@@ -1,6 +1,7 @@
 #include "../host/HostSession.hpp"
 #include "../src/ClientFrame.hpp"
 #include "../src/InputTracker.hpp"
+#include "../src/Lifecycle.hpp"
 #include "../host/PadReader.hpp"
 #include "../src/FocusLease.hpp"
 #include "../examples/controller-menu.hpp"
@@ -408,6 +409,22 @@ int main()
     assert(rootB.children.size()==1);
     command.header.op=Wire::Op::Close; command.header.sequence=3;
     assert(host.Process(command).error==0 && handles.empty());
+    // Hello must remove a previous client's abandoned widgets and pad lease,
+    // even if that consumer never sent Close.
+    command.header.session=900; command.header.sequence=1; command.header.op=Wire::Op::Hello;
+    assert(host.Process(command).error==0);
+    assert(client.Begin()==Error::None && client.Text("abandoned",0,0,"Old menu",20,{})==Error::None);
+    assert(client.Finish()==Error::None);
+    client.request.header.session=900; client.request.header.sequence=2;
+    assert(host.Process(client.request).visible && !handles.empty());
+    command.header.op=Wire::Op::EnableInput; command.header.sequence=3;
+    assert(host.Process(command).error==0 && host.InputOwner()==900);
+    command.header.session=901; command.header.sequence=1; command.header.op=Wire::Op::Hello;
+    assert(host.Process(command).error==0 && handles.empty() && host.InputOwner()==0);
+    client.request.header.sequence=4;
+    assert(host.Process(client.request).error==static_cast<unsigned>(Error::ProtocolError));
+    command.header.op=Wire::Op::Close; command.header.sequence=2;
+    assert(host.Process(command).error==0);
     assert(client.Begin()==Error::None);
     assert(client.Rect("a",0,0,1,1,{})==Error::None);
     assert(client.Text("a",0,0,"duplicate",20,{})==Error::DuplicateId);
@@ -543,6 +560,28 @@ int main()
     assert(lease.Acquire() && focus.current.controller==10);
     assert(lease.Release() && focus.current.controller==300);
     std::cout << "PASS: guarded focus lease, failed IPC recovery, read-back, restoration retry and external focus changes\n";
+    // Boot evidence: no cleanup solely on timeout, unavailable identity,
+    // invalid/legacy record, or increasing uptime on the same kernel session.
+    Lifecycle::Stamp previous{}, current{};
+    previous.bootTag=Lifecycle::BootTag(0xffffffff80000000ULL); previous.uptimeMs=60000;
+    previous=Lifecycle::Seal(previous);
+    current=previous; current.uptimeMs=65000; current=Lifecycle::Seal(current);
+    assert(Lifecycle::Valid(previous) && previous.bootTag!=0);
+    assert(!Lifecycle::NewBoot(previous,current));
+    current.uptimeMs=59500; current=Lifecycle::Seal(current); assert(!Lifecycle::NewBoot(previous,current)); // conservative tolerance
+    current.uptimeMs=1000; current=Lifecycle::Seal(current); assert(Lifecycle::NewBoot(previous,current));
+    current=previous; current.uptimeMs=100000;
+    current.bootTag=Lifecycle::BootTag(0xffffffff81000000ULL); current=Lifecycle::Seal(current);
+    assert(Lifecycle::NewBoot(previous,current)); // later uptime after a different boot
+    current.bootTag=0; current=Lifecycle::Seal(current); assert(!Lifecycle::NewBoot(previous,current));
+    current.uptimeMs=1000; current=Lifecycle::Seal(current); assert(Lifecycle::NewBoot(previous,current));
+    current.bootTag=42; assert(!Lifecycle::NewBoot(previous,current)); // corrupted record
+    current.bootTag=0; current=Lifecycle::Seal(current);
+    previous.version=0; assert(!Lifecycle::NewBoot(previous,current));
+    previous.version=1; previous.magic=0; assert(!Lifecycle::NewBoot(previous,current));
+    previous=Lifecycle::Stamp{}; assert(!Lifecycle::NewBoot(previous,current));
+    assert(Lifecycle::BootTag(0)==0 && Lifecycle::BootTag(0x400000)==0);
+    std::cout << "PASS: boot-scoped attempt records, monotonic rollback, missing/corrupt records, abandoned session cleanup\n";
     std::cout << "PASS: input snapshot validation, edge/chord detection, menu state, opt-in lifetime, handle ownership and recovery\n";
     std::cout << "PASS: client frame validation, resident session, hide/show, reconnect, scene retry, cleanup, malformed requests and stale ACKs\n";
     std::cout << "PASS: reusable draw API, cached updates, arbitrary RGBA PNGs, validation, ordering, scene change, cleanup, bounded capacity\n";

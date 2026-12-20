@@ -73,6 +73,8 @@ namespace NF::Overlay
     bool SetInputCapture(bool enabled);
     bool HasInputCapture();
 
+    // Reuse a confirmed resident host, clean abandoned widgets, or recover
+    // stale runtime state when a new boot is verified.
     bool Initialize();
     bool Show(); // Re-display the last submitted non-empty frame.
     bool Hide(); // Remove widgets, retaining the last frame for Show().
@@ -86,7 +88,8 @@ namespace NF::Overlay
     bool EndFrame();
     void CancelFrame();
 
-    // Remove all owned widgets and release their managed handles.
+    // Remove all owned widgets and release their managed handles. The
+    // standalone client also attempts this on normal process return/exit.
     // If false, the host must keep the callback alive and retry on that UI thread.
     bool Shutdown();
     Error GetLastError();

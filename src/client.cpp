@@ -2,6 +2,7 @@
 #include "ps5-overlay.hpp"
 #include "ClientFrame.hpp"
 #include "InputTracker.hpp"
+#include "Lifecycle.hpp"
 #include "FocusGuard.hpp"
 #include "shellui_injector.hpp"
 #include "stable_sampler/proc_rw_v960.hpp"
@@ -14,6 +15,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+extern "C" {
+#include <ps5/kernel.h>
+}
 
 namespace NF::Overlay
 {
@@ -24,12 +28,13 @@ namespace NF::Overlay
         constexpr const char* InputPath = PBZ_RUNTIME_DIR "/input.bin";
         constexpr const char* ResponsePath = PBZ_RUNTIME_DIR "/response.bin";
         constexpr const char* Attempt = PBZ_RUNTIME_DIR "/attempt.lock";
+        constexpr const char* AttemptTemp = PBZ_RUNTIME_DIR "/attempt.tmp";
         constexpr const char* Marker = PBZ_RUNTIME_DIR "/renderer.pid";
         constexpr const char* ClientLock = PBZ_RUNTIME_DIR "/client.lock";
         int lockFd = -1;
         bool connected = false;
         bool visible = false, inputEnabled = false, captureEnabled = false;
-        bool captureExitHook = false, captureOpening = false;
+        bool exitHook = false, captureOpening = false;
         Client::InputTracker inputTracker;
         std::uint64_t session = 0, sequence = 0, inputRefreshAt=0;
         Client::Frame frame;
@@ -91,6 +96,56 @@ namespace NF::Overlay
             if (std::fclose(fp)) ok = false;
             return ok;
         }
+        Lifecycle::Stamp CurrentStamp()
+        {
+            Lifecycle::Stamp stamp{};
+            stamp.bootTag=Lifecycle::BootTag(static_cast<std::uint64_t>(KERNEL_ADDRESS_DATA_BASE));
+            stamp.uptimeMs=Now();
+            return Lifecycle::Seal(stamp);
+        }
+        bool SaveAttempt(const Lifecycle::Stamp& stamp)
+        {
+            if (!Lifecycle::Valid(stamp)) return false;
+            // Under the held client lock, replace the record atomically. It
+            // must be published before attempting to start a new resident host.
+            const int fd=open(AttemptTemp,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC,0600);
+            if (fd<0) return false;
+            const auto* bytes=reinterpret_cast<const char*>(&stamp);
+            std::size_t sent=0;
+            bool ok=fchmod(fd,0600)==0;
+            while (ok && sent<sizeof stamp)
+            {
+                const auto n=write(fd,bytes+sent,sizeof stamp-sent);
+                if (n<0 && errno==EINTR) continue;
+                if (n<=0) { ok=false; break; }
+                sent+=static_cast<std::size_t>(n);
+            }
+            if (close(fd)) ok=false;
+            if (ok && std::rename(AttemptTemp,Attempt)==0) return true;
+            (void)unlink(AttemptTemp);
+            return false;
+        }
+        bool ClearStaleRuntime()
+        {
+            // Only called after a new boot has been established. Never remove
+            // the live client.lock inode, assets, logs, or unrelated files.
+            // Retain the old attempt stamp until every other cleanup succeeds.
+            const char* paths[]={Marker,RequestPath,RequestTemp,ResponsePath,InputPath,
+                PBZ_RUNTIME_DIR "/response.tmp",PBZ_RUNTIME_DIR "/input.tmp",
+                PBZ_RUNTIME_DIR "/preflight.tmp",PBZ_RUNTIME_DIR "/preflight.bin",
+                PBZ_RUNTIME_DIR "/hook_ack.bin",PBZ_RUNTIME_DIR "/hook_ack.tmp",
+                PBZ_RUNTIME_DIR "/hook_request.bin",PBZ_RUNTIME_DIR "/hook_request.tmp",
+                PBZ_RUNTIME_DIR "/installed-hook.bin",PBZ_RUNTIME_DIR "/unload-menu.bin",
+                PBZ_RUNTIME_DIR "/unload-request.bin",PBZ_RUNTIME_DIR "/unload-ui.bin",
+                PBZ_STOP_FILE,AttemptTemp,Attempt};
+            for (const auto* path:paths)
+                if (unlink(path) && errno!=ENOENT)
+                {
+                    std::printf("Overlay runtime cleanup failed: %s errno=%d\n",path,errno);
+                    return false;
+                }
+            return true;
+        }
         bool Exchange(Wire::Request& r)
         {
             r.header.session=session; r.header.sequence=++sequence;
@@ -118,6 +173,37 @@ namespace NF::Overlay
             control.header = {}; control.header.op = op;
             return Exchange(control);
         }
+        bool Hello()
+        {
+            for (unsigned i=0;i<3;++i)
+            {
+                if (Command(Wire::Op::Hello)) return true;
+                if (lastError!=Error::CleanupPending) break;
+                usleep(100000); // resident callback retries failed widget removal
+            }
+            return false;
+        }
+        void CleanupAtExit()
+        {
+            // Normal return/exit without an explicit Shutdown still cleans
+            // widgets, input ownership and the consumer lock. Preserve the
+            // existing retry obligation if controller restoration is pending.
+            for (unsigned i=0;connected && (i<3 || lastError==Error::FocusCleanupPending);++i)
+            {
+                if (Shutdown())
+                {
+                    std::puts("Overlay: automatic unload cleanup complete; resident host retained.");
+                    return;
+                }
+                usleep(100000);
+            }
+            if (connected)
+                std::puts("Overlay exit cleanup not acknowledged; next Hello will retry widget cleanup.");
+        }
+        // The payload SDK runs .fini destructors on return from main before
+        // closing runtime libraries; atexit alone is too late for that path.
+        // Both callbacks are harmless after an explicit, successful Shutdown.
+        __attribute__((destructor)) void CleanupAtUnload() { CleanupAtExit(); }
         bool Control(Wire::Op op)
         {
             if (!connected) return Result(Error::NotInitialized);
@@ -193,30 +279,50 @@ namespace NF::Overlay
         }
         session=NewSession(); sequence=0;
         if (!session) { ReleaseClient(); return Result(Error::TransportFailed); }
-
-        // A prior attempt can only be reused after the live host answers a fresh Hello.
-        // Never stack another host if the marker or attempt state is uncertain.
-        if (!Exists(Attempt))
+        if (!exitHook)
         {
-            if (Exists(Marker)) { ReleaseClient(); return Result(Error::HostUnavailable); }
-            int guard=open(Attempt,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
-            if (guard<0) { ReleaseClient(); return Result(Error::HostUnavailable); }
-            close(guard);
-            // Publish a harmless empty placeholder before the worker starts reading.
-            control.header={}; // session and sequence stay zero, so it is ignored.
-            if (!pbz_runtime_preflight() || !Publish(control) ||
-                !common_fps::ps5::ensure_shellui_renderer())
+            if (std::atexit(CleanupAtExit)!=0) { ReleaseClient(); return Result(Error::RuntimeUnavailable); }
+            exitHook=true;
+        }
+
+        // Always offer a previous host a fresh Hello first. It removes any
+        // abandoned widgets and closes the previous logical session.
+        if (Exists(Attempt) || Exists(Marker))
+        {
+            if (Hello())
             {
+                connected=true;
+                if (!SaveAttempt(CurrentStamp())) std::puts("Overlay: live host reused; could not update lifetime record.");
+                else std::puts("Overlay: previous session cleaned; resident host reused.");
+                return Result(Error::None);
+            }
+            const auto error=lastError;
+            if (error!=Error::TransportFailed) { ReleaseClient(); return Result(error); }
+            Lifecycle::Stamp saved{};
+            if (!ReadRecord(Attempt,saved) || !Lifecycle::NewBoot(saved,CurrentStamp()))
+            {
+                std::puts("Overlay: prior host did not answer; no verified new boot. Not starting a second host.");
                 ReleaseClient(); return Result(Error::HostUnavailable);
             }
+            std::puts("Overlay: new boot detected; clearing stale runtime state.");
+            if (!ClearStaleRuntime()) { ReleaseClient(); return Result(Error::HostUnavailable); }
         }
-        if (!Command(Wire::Op::Hello))
+        if (!SaveAttempt(CurrentStamp())) { ReleaseClient(); return Result(Error::HostUnavailable); }
+        // Publish a harmless empty placeholder before the worker starts reading.
+        control.header={}; // session and sequence stay zero, so it is ignored.
+        if (!pbz_runtime_preflight() || !Publish(control) ||
+            !common_fps::ps5::ensure_shellui_renderer())
+        {
+            ReleaseClient(); return Result(Error::HostUnavailable);
+        }
+        if (!Hello())
         {
             const auto e=lastError;
             ReleaseClient();
             return Result(e == Error::TransportFailed ? Error::HostUnavailable : e);
         }
         connected=true;
+        if (!SaveAttempt(CurrentStamp())) std::puts("Overlay: host online; could not refresh lifetime record.");
         return Result(Error::None);
     }
     bool SetInputCapture(bool enabled)
@@ -233,11 +339,6 @@ namespace NF::Overlay
         }
         if (visible) return Result(Error::InvalidArgument); // opt in before drawing
         if (!Focus::Start()) return Result(Error::FocusUnavailable);
-        if (!captureExitHook)
-        {
-            std::atexit([]{ while (!Focus::Stop()) usleep(100000); });
-            captureExitHook=true;
-        }
         captureEnabled=true;
         return Result(Error::None);
     }
@@ -329,6 +430,9 @@ namespace NF::Overlay
             captureEnabled=false;
         }
         if (!Command(Wire::Op::Close)) return false; // Retain client ownership on failure.
+        // The host is intentionally resident; only the consumer is closed.
+        // Refresh the monotonic high-water mark for the next boot check.
+        if (!SaveAttempt(CurrentStamp())) std::puts("Overlay: session closed; could not refresh lifetime record.");
         ReleaseClient(); return Result(Error::None);
     }
     Error GetLastError() { return lastError; }
