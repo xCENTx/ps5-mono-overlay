@@ -49,7 +49,7 @@ namespace NF::Overlay::Focus
             (void)Release();
             return false;
         }
-        bool Release(bool allowTransfer=true)
+        bool Release()
         {
             if (!pending) return true;
             Snapshot now{};
@@ -60,9 +60,6 @@ namespace NF::Overlay::Focus
                 pending=false; // system restored/took focus; don't overwrite it
                 return true;
             }
-            // While Control Center is active, leave ShellUI in control.
-            // Still recognize ownership already returned/changed externally.
-            if (!allowTransfer) return false;
             (void)api.set(api.context,saved.controller);
             if (!Read(now)) return false;
             if (now.controller==saved.controller || now.application!=saved.application ||

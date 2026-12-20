@@ -3,7 +3,6 @@
 #include "../src/InputTracker.hpp"
 #include "../host/PadReader.hpp"
 #include "../src/FocusLease.hpp"
-#include "../src/SystemUiStatus.hpp"
 #include "../examples/controller-menu.hpp"
 // Host-only test of the renderer's retained widgets and lifecycle.
 #include "ps5-overlay.hpp"
@@ -523,32 +522,6 @@ int main()
     focus.current={200,300}; // do not assume controller owner == visible app
     assert(lease.Acquire() && focus.current.controller==10);
     assert(lease.Release() && focus.current.controller==300);
-    // System overlay takes priority, even if raw PS does not reach the pad.
-    unsigned char sys[16]{};
-    assert(Focus::DecodeSystemUi(0,sys,sizeof sys)==Focus::SystemUi::Clear);
-    sys[5]=1; // a background payload is not necessarily overlaid
-    assert(Focus::DecodeSystemUi(0,sys,sizeof sys)==Focus::SystemUi::Clear);
-    sys[4]=1;
-    assert(Focus::DecodeSystemUi(0,sys,sizeof sys)==Focus::SystemUi::Overlaid);
-    assert(Focus::DecodeSystemUi(-1,sys,sizeof sys)==Focus::SystemUi::Unknown);
-    assert(Focus::UpdateSystemUi(Focus::SystemUi::Overlaid,Focus::SystemUi::Unknown)==Focus::SystemUi::Overlaid);
-    sys[4]=2;
-    assert(Focus::DecodeSystemUi(0,sys,sizeof sys)==Focus::SystemUi::Unknown);
-    sys[4]=0;
-    assert(Focus::UpdateSystemUi(Focus::SystemUi::Overlaid,Focus::DecodeSystemUi(0,sys,sizeof sys))==Focus::SystemUi::Clear);
-    assert(lease.Acquire());
-    const int beforeSystem=focus.calls;
-    assert(!lease.Release(false) && lease.Pending() && focus.calls==beforeSystem);
-    assert(lease.Release(true) && focus.current.controller==300 && focus.calls==beforeSystem+1);
-    assert(lease.Acquire());
-    focus.current={400,400};
-    const int beforeExternal=focus.calls;
-    assert(lease.Release(false) && focus.calls==beforeExternal);
-    Demo::Menu psMenu;
-    InputState ps{}; ps.connected=true; ps.buttons=Button::PS; ps.pressed=Button::PS;
-    assert(psMenu.Update(ps)==Demo::Action::Hide && !psMenu.visible);
-    assert(psMenu.Update(ps)==Demo::Action::None);
-    std::cout << "PASS: system UI status, PS fallback, and deferred controller restore\n";
     std::cout << "PASS: guarded focus lease, failed IPC recovery, read-back, restoration retry and external focus changes\n";
     std::cout << "PASS: input snapshot validation, edge/chord detection, menu state, opt-in lifetime, handle ownership and recovery\n";
     std::cout << "PASS: client frame validation, resident session, hide/show, reconnect, scene retry, cleanup, malformed requests and stale ACKs\n";

@@ -34,7 +34,7 @@ bin/NightFyreControllerDemo.elf: examples/controller.cpp examples/controller-men
 
 host-test: build/host-test
 >./build/host-test
-build/host-test: src/ps5-overlay.cpp tests/MockPui.cpp examples/demo.cpp include/ps5-overlay.hpp src/Wire.hpp src/ClientFrame.hpp src/InputTracker.hpp src/FocusLease.hpp src/SystemUiStatus.hpp host/HostSession.hpp host/PadReader.hpp examples/controller-menu.hpp
+build/host-test: src/ps5-overlay.cpp tests/MockPui.cpp examples/demo.cpp include/ps5-overlay.hpp src/Wire.hpp src/ClientFrame.hpp src/InputTracker.hpp src/FocusLease.hpp host/HostSession.hpp host/PadReader.hpp examples/controller-menu.hpp
 >mkdir -p build
 >$(HOST_CXX) $(CPPFLAGS) -std=c++20 -Wall -Wextra -Werror src/ps5-overlay.cpp tests/MockPui.cpp examples/demo.cpp -o $@
 

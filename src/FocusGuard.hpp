@@ -10,6 +10,4 @@ namespace NF::Overlay::Focus
     bool Release();
     bool Stop();
     bool Active();
-    bool SystemUiVisible();
-    void Cancel(); // asynchronous release request for system-overlay dismissal
 }

@@ -107,28 +107,8 @@ the payload exits; the demo retries pending focus restoration.
 This controls native focus to the running game, not every ShellUI/system
 key event. The opening chord can still reach a game before focus transfer;
 the close-button release drain is bounded. Kabuki also has a separate
-ShellUI key-event gate which is not included. Focus diagnostics are in the overlay's `logs/focus.log`. The native game focus path was hardware-tested successfully on firmware
-13.60. The new PS/system-overlay dismissal still needs verification in
-the external payload context.
-
-### System overlay priority
-
-With native capture enabled, the guardian polls the read-only system
-status and observes the system UI overlaid flag (not the separate
-background-execution flag). On an active system overlay,
-`PollInput()` dismisses the menu and returns `Error::SystemUiActive`;
-the demo stays alive and does not reopen automatically. If the pad
-provider exposes the raw PS press edge, that also requests dismissal.
-The PS button is never blocked. The guardian will not set controller
-focus back to a game while the system UI flag is active; it waits for
-a clear status or observes an external owner change. A failed status
-query after an active system overlay does not imply that it has closed.
-
-Retail PS5 commonly intercepts the PS button before ordinary pad reads,
-and the native system-status flag is not yet verified from this payload
-context. If unavailable, the existing ownership-loss fallback continues
-to work; direct PS dismissal is best-effort until hardware-confirmed.
-Inspect `logs/focus.log` for `SYSTEM_UI status` diagnostics.
+ShellUI key-event gate which is not included. Focus diagnostics are in the overlay's `logs/focus.log`. The focus demo is experimental
+and must be hardware-tested in a safe/paused game scene.
 
 `InputState::Consume(mask)` remains a cooperative helper that removes
 specified bits from an application-owned input copy without changing

@@ -5,9 +5,8 @@ homebrew payloads. It manages its resident ShellUI host, Mono/PUI rendering
 backend, local drawing command transport and widget lifecycle internally.
 
 **Version 0.3.0 (controller-input development branch).**
-The maintainer hardware-validated read-only controller input and native
-game controller-focus acquisition/restoration on firmware 13.60. Automatic
-dismissal on the PS/system-overlay signal remains under test.
+Read-only controller input has been hardware-validated on 13.60 by the
+maintainer; native focus capture is experimental and awaits console testing.
 The prior v0.2.0 was hardware-validated on firmware 13.60.
 The consolidated library passed three consecutive deployments without rebooting,
 with visible rendering, hide/show and widget cleanup on each. The subsequent
@@ -98,13 +97,8 @@ This is the focus-transfer part of Kabuki, **not its ShellUI key-event gate**.
 It is restricted to the exact 13.60 fingerprint profile. Home/system dialogs
 are not supported by exclusive mode; the opening chord can reach the game
 before transfer, and system UI input is not explicitly suppressed.
-The native game focus path has been verified on 13.60, with repeated
-acquisition/restoration and the game ignoring menu navigation.
-Automatic PS/system-overlay dismissal is a new hardware test: the PS
-button is never blocked, the menu hides when the system UI overlaid
-status is observed (or the raw PS edge is reported), and remains hidden
-after Control Center closes. The guardian defers any explicit transfer
-back to the game while system UI is active. Do not force-kill the
+The focus path is awaiting hardware validation. Use a safe game scene
+and verify controller return on hide and close; do not force-kill the
 consumer while it holds focus. Recovery from whole-process termination
 may require reboot. Drawing and ordinary read-only input remain available
 without opting in.

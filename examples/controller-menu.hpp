@@ -11,11 +11,6 @@ namespace Demo
         Action Update(NF::Overlay::InputState input)
         {
             using namespace NF::Overlay;
-            if (input.WasPressed(Button::PS))
-            {
-                if (!visible) return Action::None;
-                visible=false; return Action::Hide;
-            }
             if (input.ChordPressed(Button::Left | Button::Options))
             {
                 visible=!visible;
