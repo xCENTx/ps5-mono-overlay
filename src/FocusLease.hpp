@@ -1,3 +1,14 @@
+// ============================================================================
+//  NightFyre Frameworks
+//  ps5-mono-overlay - Native PlayStation 5 Overlay Library
+//  Version: 0.3.0
+//
+//  Controller focus acquisition and restoration state.
+//
+//  Repository:
+//  https://github.com/xCENTx/ps5-mono-overlay
+// ============================================================================
+
 #pragma once
 // Controller-focus lease logic adapted from Kabuki (stupiditytries),
 // 13.60 port by kalkleven, src/daemon/capture-parent.inc.
@@ -8,64 +19,87 @@ namespace NF::Overlay::Focus
 {
     struct Snapshot
     {
-        std::int32_t application=-1, controller=-1;
+        std::int32_t application = -1, controller = -1;
         bool operator==(const Snapshot&) const = default;
     };
+
     struct Backend
     {
-        void* context=nullptr;
-        bool (*read)(void*,Snapshot&)=nullptr;
-        int (*set)(void*,int)=nullptr;
-        int shell=-1;
+        void* context = nullptr;
+        bool (*read)(void*, Snapshot&) = nullptr;
+        int (*set)(void*, int) = nullptr;
+        int shell = -1;
     };
+
     class Lease
     {
-        Backend api{};
-        Snapshot saved{};
-        bool pending=false;
-        bool Read(Snapshot& s) const { return api.read && api.read(api.context,s); }
+    private:
+
+        Backend m_api{};
+        Snapshot m_saved{};
+        bool m_restorePending = false;
+
+        bool Read(Snapshot& s) const
+        {
+            return m_api.read && m_api.read(m_api.context, s);
+        }
+
     public:
-        explicit Lease(Backend backend):api(backend) {}
-        bool Pending() const { return pending; }
+
+        explicit Lease(Backend backend) : m_api(backend) {}
+
+        bool Pending() const
+        {
+            return m_restorePending;
+        }
+
         bool Verify() const
         {
             Snapshot now{};
-            return pending && Read(now) && now.application==saved.application &&
-                   now.controller==api.shell;
+            return m_restorePending && Read(now) && now.application == m_saved.application &&
+                   now.controller == m_api.shell;
         }
+
         bool Acquire()
         {
-            if (pending) return Verify();
+            if (m_restorePending)
+                return Verify();
             Snapshot before{};
             // If ShellUI already owns input (home/system dialog), focus transfer
             // alone cannot make the overlay exclusive. Fail closed in that case.
-            if (!api.set || api.shell<=0 || !Read(before) || before.application<=0 ||
-                before.controller<=0 || before.controller==api.shell)
+            if (!m_api.set || m_api.shell <= 0 || !Read(before) || before.application <= 0 || before.controller <= 0 ||
+                before.controller == m_api.shell)
                 return false;
-            saved=before;
-            pending=true; // an IPC failure can still change focus
-            const int rc=api.set(api.context,api.shell);
-            if (rc==0 && Verify()) return true;
+            m_saved = before;
+            m_restorePending = true; // an IPC failure can still change focus
+            const int rc = m_api.set(m_api.context, m_api.shell);
+            if (rc == 0 && Verify())
+                return true;
             (void)Release();
             return false;
         }
+
         bool Release()
         {
-            if (!pending) return true;
+            if (!m_restorePending)
+                return true;
             Snapshot now{};
-            if (!Read(now)) return false; // never guess the current owner
-            if (now.controller==saved.controller || now.application!=saved.application ||
-                now.controller!=api.shell)
+            if (!Read(now))
+                return false; // never guess the current owner
+            if (now.controller == m_saved.controller || now.application != m_saved.application ||
+                now.controller != m_api.shell)
             {
-                pending=false; // system restored/took focus; don't overwrite it
+                m_restorePending = false; // system restored/took focus; don't overwrite it
                 return true;
             }
-            (void)api.set(api.context,saved.controller);
-            if (!Read(now)) return false;
-            if (now.controller==saved.controller || now.application!=saved.application ||
-                now.controller!=api.shell)
+            (void)m_api.set(m_api.context, m_saved.controller);
+            if (!Read(now))
+                return false;
+            if (now.controller == m_saved.controller || now.application != m_saved.application ||
+                now.controller != m_api.shell)
             {
-                pending=false; return true;
+                m_restorePending = false;
+                return true;
             }
             return false; // retained for retry
         }

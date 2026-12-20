@@ -1,37 +1,64 @@
+// ============================================================================
+//  NightFyre Frameworks
+//  ps5-mono-overlay - Native PlayStation 5 Overlay Library
+//  Version: 0.3.0
+//
+//  Controller snapshot validation and button transitions.
+//
+//  Repository:
+//  https://github.com/xCENTx/ps5-mono-overlay
+// ============================================================================
+
 #pragma once
+
 #include "Wire.hpp"
 
 namespace NF::Overlay::Client
 {
     class InputTracker
     {
-        bool baseline=false;
-        std::uint32_t previous=0;
-        std::uint64_t lastSample=0;
+    private:
+
+        bool m_hasBaseline = false;
+        std::uint32_t m_previousButtons = 0;
+        std::uint64_t m_lastSample = 0;
+
     public:
-        void Reset() { baseline=false; previous=0; lastSample=0; }
-        bool Consume(const Wire::PadSnapshot& s, std::uint64_t owner,
-                     std::uint64_t now, InputState& out)
+
+        void Reset()
         {
-            out={};
-            if (s.magic!=Wire::Magic || s.version!=Wire::Version ||
-                !owner || s.session!=owner || s.connected>1 ||
-                !s.sampledAt || now<s.sampledAt || now-s.sampledAt>1000 ||
-                s.sampledAt<lastSample)
+            m_hasBaseline = false;
+            m_previousButtons = 0;
+            m_lastSample = 0;
+        }
+
+        bool Consume(const Wire::PadSnapshot& s, std::uint64_t owner, std::uint64_t now, InputState& out)
+        {
+            out = {};
+            if (s.magic != Wire::Magic || s.version != Wire::Version || !owner || s.session != owner ||
+                s.connected > 1 || !s.sampledAt || now < s.sampledAt || now - s.sampledAt > 1000 ||
+                s.sampledAt < m_lastSample)
             {
-                Reset(); return false;
+                Reset();
+                return false;
             }
-            lastSample=s.sampledAt;
-            if (!s.connected) { baseline=false; previous=0; return true; }
-            out.connected=true;
-            out.buttons=s.buttons;
-            if (baseline)
+            m_lastSample = s.sampledAt;
+            if (!s.connected)
             {
-                out.pressed=s.buttons & ~previous;
-                out.released=previous & ~s.buttons;
+                m_hasBaseline = false;
+                m_previousButtons = 0;
+                return true;
             }
-            previous=s.buttons;
-            baseline=true;
+            out.connected = true;
+            out.buttons = s.buttons;
+            // A first sample establishes the baseline without generating false button edges.
+            if (m_hasBaseline)
+            {
+                out.pressed = s.buttons & ~m_previousButtons;
+                out.released = m_previousButtons & ~s.buttons;
+            }
+            m_previousButtons = s.buttons;
+            m_hasBaseline = true;
             return true;
         }
     };

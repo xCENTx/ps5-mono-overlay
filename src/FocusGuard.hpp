@@ -1,3 +1,14 @@
+// ============================================================================
+//  NightFyre Frameworks
+//  ps5-mono-overlay - Native PlayStation 5 Overlay Library
+//  Version: 0.3.0
+//
+//  Controller focus restoration interface.
+//
+//  Repository:
+//  https://github.com/xCENTx/ps5-mono-overlay
+// ============================================================================
+
 #pragma once
 
 namespace NF::Overlay::Focus

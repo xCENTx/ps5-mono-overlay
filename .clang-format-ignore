@@ -1,0 +1,4 @@
+host/reference/**
+build/**
+bin/**
+lib/**
