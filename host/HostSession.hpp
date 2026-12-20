@@ -1,3 +1,14 @@
+// ============================================================================
+//  NightFyre Frameworks
+//  ps5-mono-overlay - Native PlayStation 5 Overlay Library
+//  Version: 0.3.0
+//
+//  Host-side menu ownership, rendering, and cleanup.
+//
+//  Repository:
+//  https://github.com/xCENTx/ps5-mono-overlay
+// ============================================================================
+
 #pragma once
 #include "../src/Wire.hpp"
 
@@ -7,43 +18,70 @@ namespace NF::Overlay::Host
     // The worker only exchanges validated request and response records.
     class Session
     {
-        Wire::Request saved{};
-        std::uint64_t owner = 0, lastSequence = 0, closedOwner = 0, inputSequence = 0;
-        bool wanted = false, attached = false, cleanup = false, inputEnabled = false;
+    private:
+
+        Wire::Request m_saved{};
+        std::uint64_t m_owner = 0;
+        std::uint64_t m_lastSequence = 0;
+        std::uint64_t m_closedOwner = 0;
+        std::uint64_t m_inputSequence = 0;
+        bool m_wanted = false;
+        bool m_attached = false;
+        bool m_cleanupPending = false;
+        bool m_inputEnabled = false;
 
         Error Remove()
         {
-            wanted = false;
-            attached = false;
-            cleanup = !Shutdown();
-            return cleanup ? GetLastError() : Error::None;
+            m_wanted = false;
+            m_attached = false;
+            m_cleanupPending = !Shutdown();
+            return m_cleanupPending ? GetLastError() : Error::None;
         }
+
         Error Render()
         {
-            if (!wanted || !saved.header.count) return Error::None;
-            if (!BeginFrame()) { attached = false; return GetLastError(); }
-            for (unsigned i = 0; i < saved.header.count; ++i)
+            if (!m_wanted || !m_saved.header.count)
+                return Error::None;
+            if (!BeginFrame())
             {
-                const auto& c = saved.commands[i];
+                m_attached = false;
+                return GetLastError();
+            }
+            for (unsigned i = 0; i < m_saved.header.count; ++i)
+            {
+                const auto& c = m_saved.commands[i];
                 if (c.kind == Wire::Kind::Rect)
                     DrawRect(c.id, c.x, c.y, c.w, c.h, c.color);
                 else
                     DrawText(c.id, c.x, c.y, c.text, static_cast<int>(c.size), c.color);
             }
-            attached = EndFrame();
-            if (attached) cleanup = false;
-            else cleanup = GetLastError() == Error::CleanupPending;
-            return attached ? Error::None : GetLastError();
+            m_attached = EndFrame();
+            if (m_attached)
+                m_cleanupPending = false;
+            else
+                m_cleanupPending = GetLastError() == Error::CleanupPending;
+            return m_attached ? Error::None : GetLastError();
         }
+
     public:
-        std::uint64_t InputLease() const { return inputEnabled ? inputSequence : 0; }
-        std::uint64_t InputOwner() const { return inputEnabled ? owner : 0; }
+
+        std::uint64_t InputLease() const
+        {
+            return m_inputEnabled ? m_inputSequence : 0;
+        }
+
+        std::uint64_t InputOwner() const
+        {
+            return m_inputEnabled ? m_owner : 0;
+        }
+
         Wire::Response Process(const Wire::Request& r)
         {
             using Wire::Op;
             Error result = Error::None;
-            if (!Wire::Valid(r)) result = Error::ProtocolError;
-            else if (r.header.op == Op::Hello && owner == r.header.session && r.header.sequence <= lastSequence)
+            if (!Wire::Valid(r))
+                result = Error::ProtocolError;
+            else if (r.header.op == Op::Hello && m_owner == r.header.session && r.header.sequence <= m_lastSequence)
                 result = Error::ProtocolError;
             else if (r.header.op == Op::Hello)
             {
@@ -51,61 +89,84 @@ namespace NF::Overlay::Host
                 result = Remove();
                 if (result == Error::None)
                 {
-                    owner = r.header.session;
-                    closedOwner = 0;
-                    inputEnabled = false;
-                    lastSequence = r.header.sequence;
-                    saved.header.count = 0;
+                    m_owner = r.header.session;
+                    m_closedOwner = 0;
+                    m_inputEnabled = false;
+                    m_lastSequence = r.header.sequence;
+                    m_saved.header.count = 0;
                 }
             }
-            else if (!owner && closedOwner == r.header.session &&
-                     r.header.op == Op::Close && r.header.sequence > lastSequence)
+            else if (!m_owner && m_closedOwner == r.header.session && r.header.op == Op::Close &&
+                     r.header.sequence > m_lastSequence)
             {
                 // The previous Close may have succeeded even if its reply was lost.
-                lastSequence = r.header.sequence;
+                m_lastSequence = r.header.sequence;
             }
-            else if (!owner || owner != r.header.session || r.header.sequence <= lastSequence) result = Error::ProtocolError;
+            else if (!m_owner || m_owner != r.header.session || r.header.sequence <= m_lastSequence)
+                result = Error::ProtocolError;
             else
             {
-                lastSequence = r.header.sequence;
+                m_lastSequence = r.header.sequence;
                 switch (r.header.op)
                 {
                     case Op::Frame:
                         if (r.header.count)
                         {
-                            saved = r;
-                            wanted = true;
+                            m_saved = r;
+                            m_wanted = true;
                             result = Render();
                         }
-                        else result = Remove();
+                        else
+                            result = Remove();
                         break;
                     case Op::Show:
-                        if (!saved.header.count) result = Error::InvalidArgument;
-                        else { wanted = true; result = Render(); }
+                        if (!m_saved.header.count)
+                            result = Error::InvalidArgument;
+                        else
+                        {
+                            m_wanted = true;
+                            result = Render();
+                        }
                         break;
-                    case Op::Hide: result = Remove(); break;
-                    case Op::Status: if (cleanup) result = Error::CleanupPending; break;
-                    case Op::EnableInput: inputEnabled = true; inputSequence=r.header.sequence; break;
-                    case Op::Close:
-                        inputEnabled = false;
+                    case Op::Hide:
                         result = Remove();
-                        if (result == Error::None) { closedOwner = owner; owner = 0; saved.header.count = 0; }
                         break;
-                    case Op::Hello: break;
+                    case Op::Status:
+                        if (m_cleanupPending)
+                            result = Error::CleanupPending;
+                        break;
+                    case Op::EnableInput:
+                        m_inputEnabled = true;
+                        m_inputSequence = r.header.sequence;
+                        break;
+                    case Op::Close:
+                        m_inputEnabled = false;
+                        result = Remove();
+                        if (result == Error::None)
+                        {
+                            m_closedOwner = m_owner;
+                            m_owner = 0;
+                            m_saved.header.count = 0;
+                        }
+                        break;
+                    case Op::Hello:
+                        break;
                 }
             }
-            return Wire::Reply(r.header, result, attached);
+            return Wire::Reply(r.header, result, m_attached);
         }
 
         void Refresh()
         {
             // A failed removal gets retried even without another command.
-            if (cleanup)
+            if (m_cleanupPending)
             {
-                cleanup = !Shutdown();
-                if (cleanup) return;
+                m_cleanupPending = !Shutdown();
+                if (m_cleanupPending)
+                    return;
             }
-            if (wanted) (void)Render();
+            if (m_wanted)
+                (void)Render();
         }
     };
 }
