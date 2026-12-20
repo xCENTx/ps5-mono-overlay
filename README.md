@@ -4,11 +4,12 @@ A self-contained C++20 native PlayStation 5 overlay library for ordinary
 homebrew payloads. It manages its resident ShellUI host, Mono/PUI rendering
 backend, local drawing command transport and widget lifecycle internally.
 
-**Version 0.2.0 (experimental).** The predecessor's first-menu test was
-hardware-validated on firmware 13.60 (0x13600007). The consolidated library
-also passed three consecutive deployments with visible hide/show and cleanup
-on 13.60 before the runtime directory relocation. The relocated build still
-requires a console smoke test.
+**Version 0.2.0 (experimental, hardware-validated on firmware 13.60).**
+The consolidated library passed three consecutive deployments without rebooting,
+with visible rendering, hide/show and widget cleanup on each. The subsequent
+relocation to the shared NightFyre Frameworks data directory also passed the
+maintainer's console validation on 13.60 (0x13600007). Other firmware versions
+and full resident-image unloading are not validated or supported.
 
 ## Quick start
 
