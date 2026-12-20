@@ -29,12 +29,12 @@ static bool DrawMenu(const Demo::Menu& menu)
     if (!BeginFrame())
         return false;
     DrawRect("panel", 80, 90, 450, 218, {17, 23, 31, 235});
-    DrawText("title", 92, 100, "NightFyre Overlay", 24);
+    DrawText("title", 92, 100, "NightFyre Mono Overlay", 24);
     DrawRect("selection", 88, 136 + float(menu.selection) * 40, 434, 36, {28, 100, 205, 245});
-    DrawText("option", 96, 142, menu.option ? "Demo option: ON" : "Demo option: OFF", 20);
-    DrawText("hide", 96, 182, "Hide menu", 20);
-    DrawText("close", 96, 222, "Close / exit payload", 20);
-    DrawText("help", 92, 268, "D-pad Left + Options: toggle", 16);
+    DrawText("option", 96, 142, menu.option ? "Demo Option: ON" : "Demo Option: OFF", 20);
+    DrawText("hide", 96, 182, "Hide Menu", 20);
+    DrawText("close", 96, 222, "Release Payload", 20);
+    DrawText("help", 92, 268, "DPad Left + Options: Toggle Menu Visibility", 16);
     return EndFrame();
 }
 
