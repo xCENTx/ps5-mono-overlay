@@ -9,3 +9,5 @@ lib/
 *.so
 .vscode/
 .idea/
+
+/bin/

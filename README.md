@@ -1,126 +1,143 @@
-# ps5-overlay
+# ps5-mono-overlay
 
-`ps5-overlay` is a lightweight C++ rendering library for native PlayStation 5 homebrew UI development, designed to complement the [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk).
+A self-contained C++20 native PlayStation 5 overlay library for ordinary
+homebrew payloads. It manages its resident ShellUI host, Mono/PUI rendering
+backend, local drawing command transport and widget lifecycle internally.
 
-It provides a small immediate-style drawing API over ShellUI's retained-mode PUI widgets. Submit rectangles and text each frame; the library creates or updates the underlying native widgets for you.
+**Version 0.2.0 (experimental, hardware-validated on firmware 13.60).**
+The consolidated library passed three consecutive deployments without rebooting,
+with visible rendering, hide/show and widget cleanup on each. The subsequent
+relocation to the shared NightFyre Frameworks data directory also passed the
+maintainer's console validation on 13.60 (0x13600007). Other firmware versions
+and full resident-image unloading are not validated or supported.
 
-**Version:** 0.1.0 (experimental, host-tested only).
-
-## Features
-
-- Single-header source integration, or optional static-library build
-- Rectangle and text rendering with RGBA colors
-- Stable widget IDs, submission order (z-order), and cached property updates
-- Automatic cleanup on scene replacement, empty frames, and explicit shutdown
-- No game-specific code, controller interception, external debug service, or network protocol
-- Host-side mock tests with no PS5 SDK required
-
-## Requirements
-
-- C++20
-- Public PS5 Payload SDK for console builds
-- An existing compatible native **ShellUI renderer host** with a Mono-attached UI-thread callback, and access to the host's Mono symbols
-
-This is the rendering library only. The object/archive is **not** a standalone payload, and ordinary external trainer ELF processes cannot directly render into ShellUI. Establishing the host is a separate firmware-dependent task. Neither a ShellUI loader nor a callback installation mechanism is included.
-
-## Quick example
-
-Include the header:
+## Quick start
 
 ```cpp
 #include "ps5-overlay.hpp"
 
-// Called from the existing ShellUI host's UI-thread update callback.
-bool Render()
+// This runs in your ordinary payload, not inside ShellUI.
+bool DrawMenu()
 {
     using namespace NF::Overlay;
+    if (!Initialize()) return false;
+    if (!BeginFrame()) return false;
 
-    if (!BeginFrame())
-        return false;
-
-    DrawRect("background", 80, 90, 360, 150, {17, 23, 31, 230});
-    DrawRect("highlight", 86, 138, 348, 34, {37, 86, 148, 255});
-    DrawText("title", 92, 100, "NightFyre", 24);
-    DrawText("option1", 92, 144, "Demo option", 20);
-
+    DrawRect("panel", 80, 90, 360, 150, {17, 23, 31, 230});
+    DrawText("title", 92, 100, "NightFyre Overlay", 24);
+    DrawText("item", 92, 144, "Demo option", 20);
     return EndFrame();
 }
 ```
 
-Every draw command has a unique ID within its frame. If the same IDs and ordering are submitted next frame, the native widgets are reused. An empty frame hides everything. Call `NF::Overlay::Shutdown()` on that UI thread before ending the callback; if it returns false, keep the host alive and retry cleanup. The library must not be called concurrently.
+When finished, call `Hide()` to remove the widgets while retaining the frame
+for `Show()`, or `Shutdown()` to clean up and release this client's session.
+The host remains resident for future clients. A subsequent payload calls
+`Initialize()` normally; no separate host deployment is needed.
 
-### Installation: single header
+## Build and integrate
 
-Copy `include/ps5-overlay.hpp` into your project. In exactly **one** dedicated `.cpp` file (with no prior inclusion of the header), define the implementation macro:
-
-```cpp
-#define PS5_OVERLAY_IMPLEMENTATION
-#include "ps5-overlay.hpp"
-```
-
-Other source files use only `#include "ps5-overlay.hpp"`. This follows the same single-header convention as [exController](https://github.com/NightFyre/exController). Keep the implementation in a separate translation unit to avoid conflicts with the host's private Mono type declarations.
-
-### Installation: static archive
+On Linux with the public [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk):
 
 ```sh
 export PS5_PAYLOAD_SDK=/path/to/ps5-payload-sdk
 make
+make demo
 ```
 
-Build output: `lib/libps5-overlay.a`. Include `include/` and add the archive to the existing ShellUI renderer host's link step **after** its object files. The Mono imports are supplied by that host, not by this library. Do not define `PS5_OVERLAY_IMPLEMENTATION` if linking the archive.
+`make` creates `lib/libps5-overlay.a` including the embedded resident host.
+`make demo` creates `bin/NightFyreOverlayDemo.elf`, an ordinary payload
+consumer that displays, hides, re-displays and cleans up a test menu.
+Deploy only the demo ELF with your existing loader. Do not load the
+intermediate resident image separately.
 
-Source integration is equivalent: compile `src/ps5-overlay.cpp` with `-Iinclude` (and position-independent code for a shared renderer host).
+To use in another project, add this repository as a dependency, build it
+as above, include `include/`, compile your own C++20 payload, and link the
+archive followed by the system libraries:
 
-## API overview
+```sh
+"$PS5_PAYLOAD_SDK/bin/prospero-clang++" -std=c++20 \
+  -I/path/to/ps5-mono-overlay/include main.cpp \
+  /path/to/ps5-mono-overlay/lib/libps5-overlay.a \
+  -lkernel_sys -lSceLibcInternal -lSceSystemService -lSceNotification -lSceNet \
+  -o my-payload.elf
+```
 
-| Function | Purpose |
-| --- | --- |
-| `BeginFrame()` | Begin a fresh command list |
-| `DrawRect(id, x, y, w, h, color)` | Submit a filled RGBA rectangle |
-| `DrawText(id, x, y, text, size, color)` | Submit a text label |
-| `EndFrame()` | Resolve the current scene, synchronize and render widgets |
-| `CancelFrame()` | Discard a pending frame without changing visible widgets |
-| `Shutdown()` | Remove all owned widgets and release handles |
-| `GetLastError()` | Return the most recent API error |
-| `GetErrorString(error)` | Describe the error |
+The same link flags are provided in `ps5-mono-overlay.mk`. No proprietary
+SDK, game-specific code, game-memory access API, controller interception or
+external debug service is required by the consumer.
 
-See [USAGE.md](USAGE.md) for the frame lifecycle, IDs, examples and current limitations.
+## Architecture
 
-## Tests
+```text
+Your payload
+    NF::Overlay::Initialize / BeginFrame / DrawRect / DrawText / EndFrame
+            |
+            | local, bounded drawing messages + matching responses
+            v
+Library-managed resident host
+            |
+            | existing UI-thread callback
+            v
+Native PUI drawing backend
+```
 
-Linux/macOS with a standard C++20 compiler:
+The launcher/loader is a private implementation detail of the library, based
+on the supplied Phantom Blade Zero/Common FPS host used for the validated
+first-menu test. The native backend remains retained mode: stable IDs preserve
+widgets and unchanged properties are not re-applied. No new network ports
+are opened by this library.
+
+The library automatically prepares its own data directory on first
+`Initialize()`:
+
+```text
+/data/NightFyre Frameworks/
+    ps5-mono-overlay/
+        assets/
+        logs/
+        runtime/
+```
+
+See [USAGE.md](USAGE.md) for the exact API contract, migration and recovery behavior.
+
+## Validation and first hardware test
 
 ```sh
 make host-test
 ```
 
-Windows (Visual Studio x64 developer command prompt):
+The desktop tests exercise the original arbitrary-color native backend and
+the new client frame builder, wire validation, resident session, visibility,
+reconnection, stale requests, and native cleanup failures. They are mocks,
+not hardware or a PS5 emulator.
 
-```bat
-mkdir build
-cl /nologo /std:c++20 /EHsc /W4 /WX /Iinclude src\ps5-overlay.cpp tests\MockPui.cpp examples\demo.cpp /Fe:build\host-test.exe /Fo:build\
-build\host-test.exe
-```
+For the relocated build, reboot the 13.60 console and archive the old
+`/data/NightFyreOverlay-v1/` directory (see USAGE.md), then enable your usual
+homebrew environment. Do not start the older menu test or other custom
+overlays. Open a local game and manually load the standalone demo. Check
+that it shows for five seconds, hides, shows again and cleans up. Then
+deploy the **same ELF a second time without rebooting**: it should reuse
+the host via a fresh handshake. The logs under
+`/data/NightFyre Frameworks/ps5-mono-overlay/logs/` distinguish host startup from client
+operations. This build modifies a live system UI runtime and is experimental;
+stop if there is a freeze/restart. Do not configure autoload.
 
-Tests exercise widget creation, caching, dynamic text/font/color, PNG texture encoding, command bounds and invalid frames, ordering, scene replacement, empty frames, cleanup and native-call failures using a mock Mono/PUI runtime. This is **not a PS5 emulator**. The source compiled and passed on Windows with MSVC; the public PS5 SDK build and hardware validation remain pending.
+## Advanced native-only backend
 
-## Related projects
+Existing developers who already manage a compatible Mono-attached UI thread
+can still compile `src/ps5-overlay.cpp` or use `make native` and link
+`lib/libps5-overlay-native.a`. The original
+`PS5_OVERLAY_IMPLEMENTATION` single-header macro is also retained for this
+mode. Only the existing native drawing/frame/cleanup entry points are
+implemented in this advanced build; the new standalone client lifecycle
+functions require the default archive.
 
-| Project | Description |
-| --- | --- |
-| [ps5-memory](https://github.com/NightFyre/ps5-memory) | Reusable PS5 memory utility library |
-| [exMemory](https://github.com/NightFyre/exMemory) | Lightweight Windows external process utility |
-| [exController](https://github.com/NightFyre/exController) | Single-header controller library |
-| [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) | Public PS5 payload development SDK |
+## Credits
 
-## Credits and license
+See [CREDITS.md](CREDITS.md), [LICENSE](LICENSE), and
+[host/reference/](host/reference/) for the vendor notices and licenses.
+GPL-3.0-or-later. No original Phantom game artwork or gameplay code is
+included in this library.
 
-Native PUI rendering implementation adapted from the open-source [Phantom Blade Zero v1.0.0](https://github.com/Ghozt910/Phantom-Blade-Zero/releases/tag/v1.0.0) renderer and its included [Common FPS](https://github.com/porhe911/Common-FPS-for-PS5) source snapshot. Original credits retained for porhe911, khalifa007 (SimpleFPS), erickdavestech, and upstream contributors; Phantom project and design by Ghozt910. No Phantom artwork or game functionality is included. Solid-color PNG textures are generated by this implementation.
-
-GPL-3.0-or-later. See [LICENSE](LICENSE) and [CREDITS.md](CREDITS.md). Review the applicable license obligations before distributing a combined project.
-
----
-
-### NightFyre Frameworks
-
-Independent educational, research and homebrew development utility for authorized environments. Not affiliated with Sony Interactive Entertainment.
+NightFyre Frameworks — independent educational and homebrew development.
