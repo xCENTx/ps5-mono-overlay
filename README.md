@@ -4,6 +4,8 @@ A self-contained C++20 native PlayStation 5 overlay library for ordinary
 homebrew payloads. It manages its resident ShellUI host, Mono/PUI rendering
 backend, local drawing command transport and widget lifecycle internally.
 
+<img width="2243" height="1297" alt="image" src="https://github.com/user-attachments/assets/31b471c1-36b2-4187-a7c3-67cbbdfabe45" />
+
 **Version 0.3.0 — controller input and lifecycle milestone.**
 Hardware-validated on PlayStation 5 firmware 13.60 (0x13600007) by the
 maintainer: native drawing, controller navigation and exclusive game focus,
