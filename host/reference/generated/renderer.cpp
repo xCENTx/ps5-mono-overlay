@@ -754,7 +754,7 @@ bool publish_main_thread_guard_request(
 void log_line(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    pbz_io_vlog("/data/NightFyreOverlay-v1/logs/renderer.log", fmt, ap);
+    pbz_io_vlog(PBZ_LOG_DIR "/renderer.log", fmt, ap);
     va_end(ap);
 }
 

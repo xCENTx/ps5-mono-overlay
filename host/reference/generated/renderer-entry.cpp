@@ -134,9 +134,9 @@ void pbz_io_log(const char* path, const char* format, ...) noexcept {
 
 namespace {
 
-constexpr const char* kMarker = "/data/NightFyreOverlay-v1/runtime/renderer.pid";
+constexpr const char* kMarker = PBZ_RUNTIME_DIR "/renderer.pid";
 constexpr const char* kLog =
-    "/data/NightFyreOverlay-v1/logs/renderer.log";
+    PBZ_LOG_DIR "/renderer.log";
 
 bool write_online_marker() {
     char marker[32];

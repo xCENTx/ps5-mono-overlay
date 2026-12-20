@@ -6,9 +6,9 @@ NF::Overlay::Wire::Response nfAck;
 bool nfPending = false, nfAckReady = false;
 std::uint64_t nfLastRefresh = 0;
 
-constexpr const char* nfRequestPath = "/data/NightFyreOverlay-v1/runtime/request.bin";
-constexpr const char* nfResponsePath = "/data/NightFyreOverlay-v1/runtime/response.bin";
-constexpr const char* nfResponseTemp = "/data/NightFyreOverlay-v1/runtime/response.tmp";
+constexpr const char* nfRequestPath = PBZ_RUNTIME_DIR "/request.bin";
+constexpr const char* nfResponsePath = PBZ_RUNTIME_DIR "/response.bin";
+constexpr const char* nfResponseTemp = PBZ_RUNTIME_DIR "/response.tmp";
 
 void nightfyre_overlay_tick()
 {

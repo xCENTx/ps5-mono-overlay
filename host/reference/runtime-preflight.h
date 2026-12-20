@@ -7,10 +7,19 @@
 #include <sys/stat.h>
 #include "pbz-paths.h"
 inline bool pbz_prepare_data_folders(){
+ // Establish the shared frameworks parent without changing an existing
+ // directory's permissions: other NightFyre libraries may live there.
+ if(mkdir(NF_FRAMEWORKS_DIR,0755)&&errno!=EEXIST){
+  std::printf("NightFyre mkdir path=%s errno=%d\n",NF_FRAMEWORKS_DIR,errno);return false;
+ }
+ struct stat parent{};
+ if(lstat(NF_FRAMEWORKS_DIR,&parent)||!S_ISDIR(parent.st_mode)){
+  std::printf("NightFyre expected directory path=%s errno=%d\n",NF_FRAMEWORKS_DIR,errno);return false;
+ }
  for(const char *path:{PBZ_DATA_DIR,PBZ_LOG_DIR,PBZ_RUNTIME_DIR,PBZ_ASSET_DIR}){
   if(mkdir(path,0777)&&errno!=EEXIST){std::printf("PBZ mkdir path=%s errno=%d\n",path,errno);return false;}
   struct stat info{};
-  if(stat(path,&info)||!S_ISDIR(info.st_mode)){std::printf("PBZ expected directory path=%s errno=%d\n",path,errno);return false;}
+  if(lstat(path,&info)||!S_ISDIR(info.st_mode)){std::printf("PBZ expected directory path=%s errno=%d\n",path,errno);return false;}
   if(chmod(path,0777)){std::printf("PBZ directory access path=%s errno=%d\n",path,errno);return false;}
  }
  return true;

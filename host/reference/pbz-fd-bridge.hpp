@@ -4,10 +4,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <sys/types.h>
+#include "pbz-paths.h"
 
 inline constexpr std::uint64_t kPbzFdBootMagic = 0x3144465a425047ULL;
 inline constexpr std::uint32_t kPbzFdBootVersion = 2;
-inline constexpr const char* kPbzDataRoot = "/data/NightFyreOverlay-v1";
+inline constexpr const char* kPbzDataRoot = PBZ_DATA_DIR;
 
 // Shared launcher/renderer ABI. Descriptor numbers belong to ShellUI.
 struct PbzFdBoot {

@@ -5,8 +5,10 @@ homebrew payloads. It manages its resident ShellUI host, Mono/PUI rendering
 backend, local drawing command transport and widget lifecycle internally.
 
 **Version 0.2.0 (experimental).** The predecessor's first-menu test was
-hardware-validated on firmware 13.60 (0x13600007); this consolidated branch
-still requires a PS5 SDK build and hardware testing.
+hardware-validated on firmware 13.60 (0x13600007). The consolidated library
+also passed three consecutive deployments with visible hide/show and cleanup
+on 13.60 before the runtime directory relocation. The relocated build still
+requires a console smoke test.
 
 ## Quick start
 
@@ -85,7 +87,18 @@ first-menu test. The native backend remains retained mode: stable IDs preserve
 widgets and unchanged properties are not re-applied. No new network ports
 are opened by this library.
 
-See [USAGE.md](USAGE.md) for the exact API contract and recovery behavior.
+The library automatically prepares its own data directory on first
+`Initialize()`:
+
+```text
+/data/NightFyre Frameworks/
+    ps5-mono-overlay/
+        assets/
+        logs/
+        runtime/
+```
+
+See [USAGE.md](USAGE.md) for the exact API contract, migration and recovery behavior.
 
 ## Validation and first hardware test
 
@@ -98,13 +111,14 @@ the new client frame builder, wire validation, resident session, visibility,
 reconnection, stale requests, and native cleanup failures. They are mocks,
 not hardware or a PS5 emulator.
 
-For the first console test, reboot the 13.60 console and enable your usual
+For the relocated build, reboot the 13.60 console and archive the old
+`/data/NightFyreOverlay-v1/` directory (see USAGE.md), then enable your usual
 homebrew environment. Do not start the older menu test or other custom
 overlays. Open a local game and manually load the standalone demo. Check
 that it shows for five seconds, hides, shows again and cleans up. Then
 deploy the **same ELF a second time without rebooting**: it should reuse
 the host via a fresh handshake. The logs under
-`/data/NightFyreOverlay-v1/logs/` distinguish host startup from client
+`/data/NightFyre Frameworks/ps5-mono-overlay/logs/` distinguish host startup from client
 operations. This build modifies a live system UI runtime and is experimental;
 stop if there is a freeze/restart. Do not configure autoload.
 

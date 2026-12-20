@@ -125,6 +125,14 @@ namespace NF::Overlay
         // Match the sole hardware-validated test firmware; do not guess on others.
         if ((common_fps::ps5::stable_sampler::firmware_sdk_version() & 0xffff0000u) != 0x13600000u)
             return Result(Error::UnsupportedFirmware);
+        // An older payload's host uses a different mailbox. Never stack
+        // a relocated host while its legacy attempt state still exists.
+        if (Exists(PBZ_LEGACY_RUNTIME_DIR "/attempt.lock") ||
+            Exists(PBZ_LEGACY_RUNTIME_DIR "/renderer.pid"))
+        {
+            std::puts("Legacy overlay state exists. Reboot, then archive the old NightFyreOverlay-v1 directory before loading this build.");
+            return Result(Error::HostUnavailable);
+        }
         if (!pbz_prepare_data_folders()) return Result(Error::HostUnavailable);
         lockFd = open(ClientLock,O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
         if (lockFd < 0) return Result(Error::TransportFailed);

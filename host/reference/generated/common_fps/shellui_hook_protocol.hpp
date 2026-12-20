@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include "pbz-paths.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -16,13 +18,13 @@
 namespace common_fps {
 
 inline constexpr const char* kShellUiHookRequestPath =
-    "/data/NightFyreOverlay-v1/runtime/hook_request.bin";
+    PBZ_RUNTIME_DIR "/hook_request.bin";
 inline constexpr const char* kShellUiHookRequestTempPath =
-    "/data/NightFyreOverlay-v1/runtime/hook_request.tmp";
+    PBZ_RUNTIME_DIR "/hook_request.tmp";
 inline constexpr const char* kShellUiHookAckPath =
-    "/data/NightFyreOverlay-v1/runtime/hook_ack.bin";
+    PBZ_RUNTIME_DIR "/hook_ack.bin";
 inline constexpr const char* kShellUiHookAckTempPath =
-    "/data/NightFyreOverlay-v1/runtime/hook_ack.tmp";
+    PBZ_RUNTIME_DIR "/hook_ack.tmp";
 
 inline constexpr std::uint64_t kShellUiHookRequestMagic =
     0x395145524b484643ULL; /* "CFHKREQ9" */

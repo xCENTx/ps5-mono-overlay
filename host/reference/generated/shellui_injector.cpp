@@ -165,31 +165,31 @@ namespace {
     !defined(COMMON_FPS_TEST27_AUTH_ONLY) && \
     !defined(COMMON_FPS_TEST28_AUTH_DIRECT_ONLY) && \
     !defined(COMMON_FPS_TEST29_NO_AUTH_ONLY)
-constexpr const char* kMarker = "/data/NightFyreOverlay-v1/runtime/renderer.pid";
+constexpr const char* kMarker = PBZ_RUNTIME_DIR "/renderer.pid";
 #endif
 #if defined(COMMON_FPS_TEST29_NO_AUTH_ONLY)
 constexpr const char* kLog =
-    "/data/CommonFPS_v110_test29_no_auth_only.log";
+    PBZ_LOG_DIR "/CommonFPS_v110_test29_no_auth_only.log";
 #elif defined(COMMON_FPS_TEST28_AUTH_DIRECT_ONLY)
 constexpr const char* kLog =
-    "/data/CommonFPS_v110_test28_auth_direct_only.log";
+    PBZ_LOG_DIR "/CommonFPS_v110_test28_auth_direct_only.log";
 #elif defined(COMMON_FPS_TEST27_AUTH_ONLY)
 constexpr const char* kLog =
-    "/data/CommonFPS_v110_test27_auth_only.log";
+    PBZ_LOG_DIR "/CommonFPS_v110_test27_auth_only.log";
 #elif defined(COMMON_FPS_TEST26_ATTACH_DETACH_ONLY)
 constexpr const char* kLog =
-    "/data/CommonFPS_v110_test26_attach_detach_only.log";
+    PBZ_LOG_DIR "/CommonFPS_v110_test26_attach_detach_only.log";
 #elif defined(COMMON_FPS_TEST25_LOAD_ONLY)
 constexpr const char* kLog =
-    "/data/CommonFPS_v110_test25_load_only_no_pthread.log";
+    PBZ_LOG_DIR "/CommonFPS_v110_test25_load_only_no_pthread.log";
 #elif defined(COMMON_FPS_V121)
 constexpr const char* kLog =
-    "/data/NightFyreOverlay-v1/logs/menu.log";
+    PBZ_LOG_DIR "/menu.log";
 #elif defined(COMMON_FPS_V110_STABLE)
 constexpr const char* kLog =
-    "/data/CommonFPS_v110.log";
+    PBZ_LOG_DIR "/CommonFPS_v110.log";
 #else
-constexpr const char* kLog = "/data/CommonFPS_v110_source.log";
+constexpr const char* kLog = PBZ_LOG_DIR "/CommonFPS_v110_source.log";
 #endif
 constexpr const char* kShellUiName = "SceShellUI";
 pid_t g_last_shellui_pid = -1;

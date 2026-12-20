@@ -15,7 +15,7 @@ PbzFdBoot* runtime_boot = nullptr;
 
 // nullptr means an ordinary, non-PBZ path. Invalid PBZ paths fail explicitly.
 const char* relative_path(const char* path) noexcept {
-    constexpr char prefix[] = "/data/NightFyreOverlay-v1/";
+    constexpr char prefix[] = PBZ_DATA_DIR "/";
     return path && std::strncmp(path, prefix, sizeof(prefix) - 1U) == 0
         ? path + sizeof(prefix) - 1U : nullptr;
 }

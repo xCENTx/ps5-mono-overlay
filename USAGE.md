@@ -51,6 +51,24 @@ boundary against another privileged process. It inherits the reference host's
 shared directory permissions and is not an authenticated remote interface.
 Never expose its files over an untrusted network.
 
+## Data directory and migration
+
+`Initialize()` creates the shared `/data/NightFyre Frameworks/` directory
+if absent, then prepares `ps5-mono-overlay/` and its `assets/`, `logs/`
+and `runtime/` subdirectories. The shared parent is not chmod'ed if it
+already exists; the overlay keeps the reference host's shared permissions
+inside its own directory only. All paths are derived from
+`host/reference/pbz-paths.h`.
+
+**Upgrading from the original v0.2.0 test build:** fully reboot the console
+first. After reboot, archive or rename the old
+`/data/NightFyreOverlay-v1/` directory. The relocated client refuses to
+start if legacy attempt or renderer markers remain at the old path,
+because the previous host might still be resident. Do not move or remove
+that directory while the old host may be live. Do not deploy the old ELF
+again after starting the relocated host (the old binary cannot know
+about the new directory).
+
 ## Restart and recovery
 
 - First Initialize creates an attempt marker in a dedicated runtime folder.
@@ -60,7 +78,7 @@ Never expose its files over an untrusted network.
 - The original one-attempt marker is intentionally retained even when
   Shutdown succeeds. If there is no live host after a full console reboot,
   archive the logs and remove only the dedicated
-  `/data/NightFyreOverlay-v1/` directory after reboot, then retry. Never
+  `/data/NightFyre Frameworks/ps5-mono-overlay/` directory after reboot, then retry. Never
   delete the lock while the previous session may still be active.
 - No controller handling, autoload, system-file persistence or automatic
   reboot is included. No line/circle methods yet.

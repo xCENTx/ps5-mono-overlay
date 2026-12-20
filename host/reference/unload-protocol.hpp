@@ -2,10 +2,10 @@
 #include <cstdint>
 #include <cstdio>
 #include "pbz-fd-bridge.hpp"
-#define PBZ_UNLOAD_REQUEST "/data/NightFyreOverlay-v1/runtime/unload-request.bin"
-#define PBZ_UNLOAD_UI_ACK "/data/NightFyreOverlay-v1/runtime/unload-ui.bin"
-#define PBZ_INSTALLED_HOOK "/data/NightFyreOverlay-v1/runtime/installed-hook.bin"
-#define PBZ_EXTERNAL_UNLOAD "/data/NightFyreOverlay-v1/runtime/unload-menu.bin"
+#define PBZ_UNLOAD_REQUEST PBZ_RUNTIME_DIR "/unload-request.bin"
+#define PBZ_UNLOAD_UI_ACK PBZ_RUNTIME_DIR "/unload-ui.bin"
+#define PBZ_INSTALLED_HOOK PBZ_RUNTIME_DIR "/installed-hook.bin"
+#define PBZ_EXTERNAL_UNLOAD PBZ_RUNTIME_DIR "/unload-menu.bin"
 namespace pbz_lifecycle {
 constexpr uint64_t magic=0x50425a554e4c4431ull;
 struct Record {uint64_t magicValue=magic,nonce=0;uint32_t pid=0,flags=0;};
