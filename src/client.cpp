@@ -265,6 +265,15 @@ namespace NF::Overlay
             if (captureEnabled && (captureOpening || visible || Focus::Active())) (void)Hide();
             return Result(Error::TransportFailed);
         }
+        // The PS button is present in the raw 13.60 pad snapshot. Give the
+        // system UI priority and suppress simultaneous menu actions. Reuse
+        // the normal hide/conditional focus-release path; no system IPC polling.
+        if (captureEnabled && captureOpening && input.WasPressed(Button::PS))
+        {
+            input={};
+            const bool hidden=Hide();
+            return Result(hidden ? Error::DismissedByPS : lastError);
+        }
         if (captureEnabled && captureOpening && (!visible || !input.connected || !Focus::Renew()))
         {
             input={};
@@ -345,6 +354,7 @@ namespace NF::Overlay
             case Error::ProtocolError: return "Incompatible or malformed overlay message";
             case Error::FocusUnavailable: return "Controller focus could not be verified";
             case Error::FocusCleanupPending: return "Controller focus restoration pending";
+            case Error::DismissedByPS: return "Menu dismissed by PS button";
         }
         return "Unknown error";
     }

@@ -449,6 +449,17 @@ int main()
     assert(tracker.Consume(sample,456,2002,input) && !input.connected);
     sample.sampledAt++; sample.connected=1;
     assert(tracker.Consume(sample,456,2003,input) && !input.pressed);
+    // Console-verified raw PS mask; only new presses cause a dismissal.
+    static_assert(Button::PS==0x00010000u);
+    sample.sampledAt++; sample.buttons=0;
+    assert(tracker.Consume(sample,456,2004,input) && !input.WasPressed(Button::PS));
+    sample.sampledAt++; sample.buttons=0x00010000u | Button::Cross;
+    assert(tracker.Consume(sample,456,2005,input) && input.WasPressed(Button::PS));
+    assert(input.WasPressed(Button::Cross)); // PS dismissal takes precedence in PollInput
+    assert(tracker.Consume(sample,456,2005,input) && !input.WasPressed(Button::PS));
+    sample.sampledAt++; sample.buttons=0;
+    assert(tracker.Consume(sample,456,2006,input) && (input.released & Button::PS));
+    assert(!input.WasPressed(Button::PS));
     // Opt-in input belongs to the current host session, including while hidden.
     command.header.session=789; command.header.sequence=1; command.header.op=Wire::Op::Hello;
     assert(host.Process(command).error==0 && host.InputOwner()==0);

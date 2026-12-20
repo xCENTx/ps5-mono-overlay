@@ -34,7 +34,7 @@ static void Report(const char* step)
 int main()
 {
     if (!Initialize()) { Report("Initialize"); return 1; }
-    std::puts("Controller demo: Left + Options toggle, Up/Down select, Cross accept, Circle hide.");
+    std::puts("Controller demo: Left + Options toggle, Up/Down select, Cross accept, Circle/PS hide.");
     std::signal(SIGINT,OnStop);
     std::signal(SIGTERM,OnStop);
     if (!SetInputCapture(true))
@@ -79,7 +79,9 @@ int main()
         }
         else
         {
-            if (connectedBefore) std::puts("Controller unavailable or focus lost; hiding menu.");
+            if (GetLastError()==Error::DismissedByPS)
+                std::puts("PS pressed; menu hidden.");
+            else if (connectedBefore) std::puts("Controller unavailable or focus lost; hiding menu.");
             if (menu.visible && hasFrame && !HasInputCapture()) menu.visible=false;
             connectedBefore=false;
             if (now && now-lastConnected>=30000)
