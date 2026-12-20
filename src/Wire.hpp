@@ -7,8 +7,8 @@
 namespace NF::Overlay::Wire
 {
     inline constexpr std::uint32_t Magic = 0x4e464f56u;
-    inline constexpr std::uint32_t Version = 1;
-    enum class Op : std::uint32_t { Hello = 1, Frame, Show, Hide, Status, Close };
+    inline constexpr std::uint32_t Version = 2;
+    enum class Op : std::uint32_t { Hello = 1, Frame, Show, Hide, Status, Close, EnableInput };
     enum class Kind : std::uint32_t { Rect = 1, Text };
 
     struct Header
@@ -34,6 +34,14 @@ namespace NF::Overlay::Wire
         std::uint32_t error = 0, visible = 0;
         std::uint64_t session = 0, sequence = 0;
     };
+    // Snapshot mailbox is independent of the large drawing requests.
+    struct PadSnapshot
+    {
+        std::uint32_t magic = Magic, version = Version;
+        std::uint32_t buttons = 0, connected = 0;
+        std::uint64_t session = 0, sampledAt = 0;
+    };
+    static_assert(sizeof(PadSnapshot)==32 && std::is_trivially_copyable_v<PadSnapshot>);
     static_assert(sizeof(Header) == 32 && sizeof(Command) == 332);
     static_assert(sizeof(Request) == 42528 && sizeof(Response) == 32);
     static_assert(std::is_trivially_copyable_v<Request> && std::is_trivially_copyable_v<Response>);
@@ -41,7 +49,7 @@ namespace NF::Overlay::Wire
     inline bool ValidHeader(const Header& h)
     {
         return h.magic == Magic && h.version == Version && h.session && h.sequence &&
-            h.op >= Op::Hello && h.op <= Op::Close && h.count <= MaxCommands &&
+            h.op >= Op::Hello && h.op <= Op::EnableInput && h.count <= MaxCommands &&
             (h.op == Op::Frame || h.count == 0);
     }
     inline bool SameRequest(const Header& a, const Header& b)

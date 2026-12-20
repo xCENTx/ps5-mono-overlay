@@ -1,6 +1,7 @@
 // Standalone consumer API. All PUI calls execute in the resident host.
 #include "ps5-overlay.hpp"
 #include "ClientFrame.hpp"
+#include "InputTracker.hpp"
 #include "shellui_injector.hpp"
 #include "stable_sampler/proc_rw_v960.hpp"
 #include "runtime-preflight.h"
@@ -18,14 +19,16 @@ namespace NF::Overlay
     {
         constexpr const char* RequestPath = PBZ_RUNTIME_DIR "/request.bin";
         constexpr const char* RequestTemp = PBZ_RUNTIME_DIR "/request.tmp";
+        constexpr const char* InputPath = PBZ_RUNTIME_DIR "/input.bin";
         constexpr const char* ResponsePath = PBZ_RUNTIME_DIR "/response.bin";
         constexpr const char* Attempt = PBZ_RUNTIME_DIR "/attempt.lock";
         constexpr const char* Marker = PBZ_RUNTIME_DIR "/renderer.pid";
         constexpr const char* ClientLock = PBZ_RUNTIME_DIR "/client.lock";
         int lockFd = -1;
         bool connected = false;
-        bool visible = false;
-        std::uint64_t session = 0, sequence = 0;
+        bool visible = false, inputEnabled = false;
+        Client::InputTracker inputTracker;
+        std::uint64_t session = 0, sequence = 0, inputRefreshAt=0;
         Client::Frame frame;
         Wire::Request control;
         Error lastError = Error::None;
@@ -48,7 +51,8 @@ namespace NF::Overlay
         void ReleaseClient()
         {
             frame.Cancel();
-            connected = visible = false;
+            connected = visible = inputEnabled = false;
+            inputTracker.Reset(); inputRefreshAt=0;
             if (lockFd >= 0) { close(lockFd); lockFd = -1; }
         }
         bool Exists(const char* path)
@@ -74,9 +78,9 @@ namespace NF::Overlay
             if (close(fd)) return false;
             return std::rename(RequestTemp,RequestPath) == 0;
         }
-        bool ReadReply(Wire::Response& r)
+        template<class T> bool ReadRecord(const char* path,T& r)
         {
-            const int fd = open(ResponsePath,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+            const int fd = open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
             if (fd < 0) return false;
             FILE* fp = fdopen(fd,"rb");
             if (!fp) { close(fd); return false; }
@@ -94,7 +98,7 @@ namespace NF::Overlay
             for (unsigned attempt=0; attempt<200; ++attempt)
             {
                 Wire::Response response{};
-                if (ReadReply(response) && Wire::Matches(response,r.header))
+                if (ReadRecord(ResponsePath,response) && Wire::Matches(response,r.header))
                 {
                     visible = response.visible != 0;
                     return Result(static_cast<Error>(response.error));
@@ -166,6 +170,25 @@ namespace NF::Overlay
             return Result(e == Error::TransportFailed ? Error::HostUnavailable : e);
         }
         connected=true;
+        return Result(Error::None);
+    }
+    bool PollInput(InputState& input)
+    {
+        input={};
+        if (!connected) return Result(Error::NotInitialized);
+        const auto now=Now();
+        if (!inputEnabled || now>=inputRefreshAt)
+        {
+            if (!Control(Wire::Op::EnableInput)) { inputTracker.Reset(); return false; }
+            inputEnabled=true;
+            inputRefreshAt=Now()+2000;
+        }
+        Wire::PadSnapshot sample{};
+        if (!ReadRecord(InputPath,sample) || !inputTracker.Consume(sample,session,Now(),input))
+        {
+            inputTracker.Reset();
+            return Result(Error::TransportFailed);
+        }
         return Result(Error::None);
     }
     bool BeginFrame() { return connected ? Result(frame.Begin()) : Result(Error::NotInitialized); }

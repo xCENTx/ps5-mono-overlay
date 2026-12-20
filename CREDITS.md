@@ -18,3 +18,17 @@ shsrv components by John Törnblom. The original game receiver, gameplay
 backend, input capture and artwork are excluded. Internal runtime paths
 are isolated and the demo callback is replaced by the library's drawing
 request host. Only the public PS5 Payload SDK is required for building.
+
+## Controller input research (v0.3.0)
+
+- [ps5-dualsense-overlay](https://github.com/erickdavestech/ps5-dualsense-overlay):
+  prior art for read-only pad sampling from ShellUI.
+- [SlipstreamCE PS5 findings](https://github.com/thelinkin3000/SlipstreamCE/blob/main/PS5_FINDINGS.md):
+  controller record and button layout reference.
+- [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk): stub libraries.
+
+The input reader, session snapshots, edge tracker and demo here are new
+minimal implementations. No game-input hooks or system focus changes
+are included. Kabuki and ProsperoMenu provide references for a potential
+future exclusive-focus implementation; those implementations are not
+copied into this branch.

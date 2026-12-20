@@ -8,8 +8,8 @@ namespace NF::Overlay::Host
     class Session
     {
         Wire::Request saved{};
-        std::uint64_t owner = 0, lastSequence = 0, closedOwner = 0;
-        bool wanted = false, attached = false, cleanup = false;
+        std::uint64_t owner = 0, lastSequence = 0, closedOwner = 0, inputSequence = 0;
+        bool wanted = false, attached = false, cleanup = false, inputEnabled = false;
 
         Error Remove()
         {
@@ -36,6 +36,8 @@ namespace NF::Overlay::Host
             return attached ? Error::None : GetLastError();
         }
     public:
+        std::uint64_t InputLease() const { return inputEnabled ? inputSequence : 0; }
+        std::uint64_t InputOwner() const { return inputEnabled ? owner : 0; }
         Wire::Response Process(const Wire::Request& r)
         {
             using Wire::Op;
@@ -51,6 +53,7 @@ namespace NF::Overlay::Host
                 {
                     owner = r.header.session;
                     closedOwner = 0;
+                    inputEnabled = false;
                     lastSequence = r.header.sequence;
                     saved.header.count = 0;
                 }
@@ -82,7 +85,9 @@ namespace NF::Overlay::Host
                         break;
                     case Op::Hide: result = Remove(); break;
                     case Op::Status: if (cleanup) result = Error::CleanupPending; break;
+                    case Op::EnableInput: inputEnabled = true; inputSequence=r.header.sequence; break;
                     case Op::Close:
+                        inputEnabled = false;
                         result = Remove();
                         if (result == Error::None) { closedOwner = owner; owner = 0; saved.header.count = 0; }
                         break;

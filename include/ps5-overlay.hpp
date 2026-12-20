@@ -1,6 +1,6 @@
 #pragma once
 
-// ps5-overlay v0.2.0 | NightFyre Frameworks
+// ps5-overlay v0.3.0 | NightFyre Frameworks
 // A native PUI drawing API for an existing ShellUI UI-thread host.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -9,7 +9,7 @@
 
 namespace NF::Overlay
 {
-    inline constexpr const char* Version = "0.2.0";
+    inline constexpr const char* Version = "0.3.0";
     inline constexpr unsigned MaxCommands = 128;
     inline constexpr unsigned MaxIdBytes = 47;
     inline constexpr unsigned MaxTextBytes = 255;
@@ -42,6 +42,27 @@ namespace NF::Overlay
 
     // Default static archive: call from a normal payload process, one client
     // and one calling thread at a time. Initialize reuses a verified live host.
+    // Digital DualSense button masks. PollInput is read-only and opt-in.
+    enum Button : std::uint32_t
+    {
+        L3=0x2, R3=0x4, Options=0x8, Up=0x10, Right=0x20,
+        Down=0x40, Left=0x80, L2=0x100, R2=0x200,
+        L1=0x400, R1=0x800, Triangle=0x1000, Circle=0x2000,
+        Cross=0x4000, Square=0x8000, TouchPad=0x100000
+    };
+    struct InputState
+    {
+        std::uint32_t buttons=0, pressed=0, released=0;
+        bool connected=false;
+        bool IsDown(std::uint32_t mask) const { return connected && mask && (buttons&mask)==mask; }
+        bool WasPressed(std::uint32_t mask) const { return connected && (pressed&mask)!=0; }
+        bool ChordPressed(std::uint32_t mask) const { return IsDown(mask) && WasPressed(mask); }
+        // For applications that own their input dispatch only. This does not
+        // affect independent games or the PS5 system's controller routing.
+        void Consume(std::uint32_t mask) { buttons &= ~mask; pressed &= ~mask; released &= ~mask; }
+    };
+    bool PollInput(InputState& input); // First call enables the host reader.
+
     bool Initialize();
     bool Show(); // Re-display the last submitted non-empty frame.
     bool Hide(); // Remove widgets, retaining the last frame for Show().

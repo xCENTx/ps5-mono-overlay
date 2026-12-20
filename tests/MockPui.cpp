@@ -1,5 +1,8 @@
 #include "../host/HostSession.hpp"
 #include "../src/ClientFrame.hpp"
+#include "../src/InputTracker.hpp"
+#include "../host/PadReader.hpp"
+#include "../examples/controller-menu.hpp"
 // Host-only test of the renderer's retained widgets and lifecycle.
 #include "ps5-overlay.hpp"
 
@@ -411,6 +414,72 @@ int main()
     auto stale=Wire::Reply(command.header,Error::None,false);
     command.header.sequence++;
     assert(!Wire::Matches(stale,command.header));
+    // Input snapshots are versioned and scoped to the current client.
+    Client::InputTracker tracker;
+    InputState input{};
+    Wire::PadSnapshot sample{};
+    sample.session=456; sample.sampledAt=10; sample.connected=1;
+    sample.buttons=Button::Left | Button::Options;
+    assert(tracker.Consume(sample,456,10,input) && input.connected);
+    assert(!input.ChordPressed(Button::Left | Button::Options)); // baseline
+    sample.sampledAt++; sample.buttons=0;
+    assert(tracker.Consume(sample,456,11,input) && input.released);
+    sample.sampledAt++; sample.buttons=Button::Left | Button::Options;
+    assert(tracker.Consume(sample,456,12,input) && input.ChordPressed(Button::Left | Button::Options));
+    Demo::Menu menu;
+    assert(menu.Update(input)==Demo::Action::Hide && !menu.visible);
+    assert(tracker.Consume(sample,456,12,input) && !input.pressed);
+    assert(menu.Update(input)==Demo::Action::None); // held chord
+    sample.sampledAt++; sample.buttons=Button::Down;
+    assert(tracker.Consume(sample,456,13,input) && menu.Update(input)==Demo::Action::None);
+    sample.sampledAt++; sample.buttons=Button::Left | Button::Options;
+    assert(tracker.Consume(sample,456,14,input) && menu.Update(input)==Demo::Action::Show);
+    sample.sampledAt++; sample.buttons=Button::Up;
+    assert(tracker.Consume(sample,456,15,input) && menu.Update(input)==Demo::Action::Redraw);
+    assert(menu.selection==2);
+    sample.sampledAt++; sample.buttons=Button::Cross;
+    assert(tracker.Consume(sample,456,16,input) && menu.Update(input)==Demo::Action::Close);
+    input.Consume(Button::Cross); assert(!input.IsDown(Button::Cross) && !input.WasPressed(Button::Cross));
+    assert(!tracker.Consume(sample,999,16,input) && !input.connected);
+    assert(!tracker.Consume(sample,456,2000,input) && !input.connected);
+    sample.sampledAt=2001;
+    assert(tracker.Consume(sample,456,2001,input) && !input.pressed); // no phantom accept
+    sample.sampledAt++; sample.connected=0;
+    assert(tracker.Consume(sample,456,2002,input) && !input.connected);
+    sample.sampledAt++; sample.connected=1;
+    assert(tracker.Consume(sample,456,2003,input) && !input.pressed);
+    // Opt-in input belongs to the current host session, including while hidden.
+    command.header.session=789; command.header.sequence=1; command.header.op=Wire::Op::Hello;
+    assert(host.Process(command).error==0 && host.InputOwner()==0);
+    command.header.sequence++; command.header.op=Wire::Op::EnableInput;
+    assert(host.Process(command).error==0 && host.InputOwner()==789);
+    command.header.sequence++; command.header.op=Wire::Op::Hide;
+    assert(host.Process(command).error==0 && host.InputOwner()==789);
+    command.header.sequence++; command.header.op=Wire::Op::Close;
+    assert(host.Process(command).error==0 && host.InputOwner()==0);
+
+    // Validate the pad reader without making a native call on the test PC.
+    static int borrowed=9, openCount=0, closeCount=0, reading=1;
+    static std::uint32_t nativeButtons=Button::Cross;
+    Host::PadReader reader({
+        [](int* user){*user=1;return 0;},
+        [](int,int,int){return borrowed;},
+        [](int,int,int,const void*){++openCount;return 10;},
+        [](int,void* raw){if (!reading) return -1; std::memcpy(raw,&nativeButtons,4);
+            static_cast<unsigned char*>(raw)[0x4c]=1;return 0;},
+        [](int){++closeCount;return 0;}
+    });
+    assert(reader.Read(1).connected && reader.Read(2).buttons==Button::Cross);
+    reader.Stop(); assert(closeCount==0 && openCount==0);
+    borrowed=-1;
+    assert(reader.Read(3).connected && openCount==1);
+    reading=0;
+    assert(!reader.Read(4).connected && closeCount==1);
+    assert(!reader.Read(5).connected && openCount==1);
+    reading=1;
+    assert(reader.Read(504).connected && openCount==2);
+    reader.Stop(); assert(closeCount==2);
+    std::cout << "PASS: input snapshot validation, edge/chord detection, menu state, opt-in lifetime, handle ownership and recovery\n";
     std::cout << "PASS: client frame validation, resident session, hide/show, reconnect, scene retry, cleanup, malformed requests and stale ACKs\n";
     std::cout << "PASS: reusable draw API, cached updates, arbitrary RGBA PNGs, validation, ordering, scene change, cleanup, bounded capacity\n";
 }
