@@ -1,5 +1,10 @@
 #include "../host/HostSession.hpp"
 #include "../src/ClientFrame.hpp"
+#include "../src/InputTracker.hpp"
+#include "../src/Lifecycle.hpp"
+#include "../host/PadReader.hpp"
+#include "../src/FocusLease.hpp"
+#include "../examples/controller-menu.hpp"
 // Host-only test of the renderer's retained widgets and lifecycle.
 #include "ps5-overlay.hpp"
 
@@ -404,6 +409,22 @@ int main()
     assert(rootB.children.size()==1);
     command.header.op=Wire::Op::Close; command.header.sequence=3;
     assert(host.Process(command).error==0 && handles.empty());
+    // Hello must remove a previous client's abandoned widgets and pad lease,
+    // even if that consumer never sent Close.
+    command.header.session=900; command.header.sequence=1; command.header.op=Wire::Op::Hello;
+    assert(host.Process(command).error==0);
+    assert(client.Begin()==Error::None && client.Text("abandoned",0,0,"Old menu",20,{})==Error::None);
+    assert(client.Finish()==Error::None);
+    client.request.header.session=900; client.request.header.sequence=2;
+    assert(host.Process(client.request).visible && !handles.empty());
+    command.header.op=Wire::Op::EnableInput; command.header.sequence=3;
+    assert(host.Process(command).error==0 && host.InputOwner()==900);
+    command.header.session=901; command.header.sequence=1; command.header.op=Wire::Op::Hello;
+    assert(host.Process(command).error==0 && handles.empty() && host.InputOwner()==0);
+    client.request.header.sequence=4;
+    assert(host.Process(client.request).error==static_cast<unsigned>(Error::ProtocolError));
+    command.header.op=Wire::Op::Close; command.header.sequence=2;
+    assert(host.Process(command).error==0);
     assert(client.Begin()==Error::None);
     assert(client.Rect("a",0,0,1,1,{})==Error::None);
     assert(client.Text("a",0,0,"duplicate",20,{})==Error::DuplicateId);
@@ -411,6 +432,157 @@ int main()
     auto stale=Wire::Reply(command.header,Error::None,false);
     command.header.sequence++;
     assert(!Wire::Matches(stale,command.header));
+    // Input snapshots are versioned and scoped to the current client.
+    Client::InputTracker tracker;
+    InputState input{};
+    Wire::PadSnapshot sample{};
+    sample.session=456; sample.sampledAt=10; sample.connected=1;
+    sample.buttons=Button::Left | Button::Options;
+    assert(tracker.Consume(sample,456,10,input) && input.connected);
+    assert(!input.ChordPressed(Button::Left | Button::Options)); // baseline
+    sample.sampledAt++; sample.buttons=0;
+    assert(tracker.Consume(sample,456,11,input) && input.released);
+    sample.sampledAt++; sample.buttons=Button::Left | Button::Options;
+    assert(tracker.Consume(sample,456,12,input) && input.ChordPressed(Button::Left | Button::Options));
+    Demo::Menu menu;
+    assert(menu.Update(input)==Demo::Action::Hide && !menu.visible);
+    assert(tracker.Consume(sample,456,12,input) && !input.pressed);
+    assert(menu.Update(input)==Demo::Action::None); // held chord
+    sample.sampledAt++; sample.buttons=Button::Down;
+    assert(tracker.Consume(sample,456,13,input) && menu.Update(input)==Demo::Action::None);
+    sample.sampledAt++; sample.buttons=Button::Left | Button::Options;
+    assert(tracker.Consume(sample,456,14,input) && menu.Update(input)==Demo::Action::Show);
+    sample.sampledAt++; sample.buttons=Button::Up;
+    assert(tracker.Consume(sample,456,15,input) && menu.Update(input)==Demo::Action::Redraw);
+    assert(menu.selection==2);
+    sample.sampledAt++; sample.buttons=Button::Cross;
+    assert(tracker.Consume(sample,456,16,input) && menu.Update(input)==Demo::Action::Close);
+    input.Consume(Button::Cross); assert(!input.IsDown(Button::Cross) && !input.WasPressed(Button::Cross));
+    assert(!tracker.Consume(sample,999,16,input) && !input.connected);
+    assert(!tracker.Consume(sample,456,2000,input) && !input.connected);
+    sample.sampledAt=2001;
+    assert(tracker.Consume(sample,456,2001,input) && !input.pressed); // no phantom accept
+    sample.sampledAt++; sample.connected=0;
+    assert(tracker.Consume(sample,456,2002,input) && !input.connected);
+    sample.sampledAt++; sample.connected=1;
+    assert(tracker.Consume(sample,456,2003,input) && !input.pressed);
+    // Console-verified raw PS mask; only new presses cause a dismissal.
+    static_assert(Button::PS==0x00010000u);
+    sample.sampledAt++; sample.buttons=0;
+    assert(tracker.Consume(sample,456,2004,input) && !input.WasPressed(Button::PS));
+    sample.sampledAt++; sample.buttons=0x00010000u | Button::Cross;
+    assert(tracker.Consume(sample,456,2005,input) && input.WasPressed(Button::PS));
+    assert(input.WasPressed(Button::Cross)); // PS dismissal takes precedence in PollInput
+    assert(tracker.Consume(sample,456,2005,input) && !input.WasPressed(Button::PS));
+    sample.sampledAt++; sample.buttons=0;
+    assert(tracker.Consume(sample,456,2006,input) && (input.released & Button::PS));
+    assert(!input.WasPressed(Button::PS));
+    // Create/Share has a distinct bit from PS and menu buttons.
+    static_assert(Button::Share==0x00000001u);
+    sample.sampledAt++; sample.buttons=Button::Share | Button::Cross;
+    assert(tracker.Consume(sample,456,2007,input) && input.WasPressed(Button::Share));
+    assert(input.WasPressed(Button::PS | Button::Share) && !input.WasPressed(Button::PS));
+    assert(tracker.Consume(sample,456,2007,input) && !input.WasPressed(Button::PS | Button::Share));
+    sample.sampledAt++; sample.buttons=0;
+    assert(tracker.Consume(sample,456,2008,input) && (input.released & Button::Share));
+    assert(!input.WasPressed(Button::PS | Button::Share));
+    // Opt-in input belongs to the current host session, including while hidden.
+    command.header.session=789; command.header.sequence=1; command.header.op=Wire::Op::Hello;
+    assert(host.Process(command).error==0 && host.InputOwner()==0);
+    command.header.sequence++; command.header.op=Wire::Op::EnableInput;
+    assert(host.Process(command).error==0 && host.InputOwner()==789);
+    command.header.sequence++; command.header.op=Wire::Op::Hide;
+    assert(host.Process(command).error==0 && host.InputOwner()==789);
+    command.header.sequence++; command.header.op=Wire::Op::Close;
+    assert(host.Process(command).error==0 && host.InputOwner()==0);
+
+    // Validate the pad reader without making a native call on the test PC.
+    static int borrowed=9, openCount=0, closeCount=0, reading=1;
+    static std::uint32_t nativeButtons=Button::Cross;
+    Host::PadReader reader({
+        [](int* user){*user=1;return 0;},
+        [](int,int,int){return borrowed;},
+        [](int,int,int,const void*){++openCount;return 10;},
+        [](int,void* raw){if (!reading) return -1; std::memcpy(raw,&nativeButtons,4);
+            static_cast<unsigned char*>(raw)[0x4c]=1;return 0;},
+        [](int){++closeCount;return 0;}
+    });
+    assert(reader.Read(1).connected && reader.Read(2).buttons==Button::Cross);
+    reader.Stop(); assert(closeCount==0 && openCount==0);
+    borrowed=-1;
+    assert(reader.Read(3).connected && openCount==1);
+    reading=0;
+    assert(!reader.Read(4).connected && closeCount==1);
+    assert(!reader.Read(5).connected && openCount==1);
+    reading=1;
+    assert(reader.Read(504).connected && openCount==2);
+    reader.Stop(); assert(closeCount==2);
+    // Kabuki-style portable focus lease: the platform setter is mocked.
+    struct MockFocus
+    {
+        Focus::Snapshot current{100,100};
+        bool readable=true, apply=true;
+        int rc=0, calls=0;
+    } focus;
+    Focus::Lease lease({&focus,
+        [](void* ctx,Focus::Snapshot& s) {
+            auto& f=*static_cast<MockFocus*>(ctx);
+            s=f.current;return f.readable;
+        },
+        [](void* ctx,int app) {
+            auto& f=*static_cast<MockFocus*>(ctx);
+            ++f.calls;if(f.apply)f.current.controller=app;return f.rc;
+        },10});
+    assert(lease.Acquire() && lease.Pending() && lease.Verify());
+    assert(focus.current.controller==10 && focus.calls==1);
+    assert(lease.Release() && focus.current.controller==100 && focus.calls==2);
+    // An IPC error that actually changed ownership must restore it.
+    focus.rc=-1;
+    assert(!lease.Acquire() && !lease.Pending() && focus.current.controller==100);
+    focus.rc=0;
+    assert(lease.Acquire());
+    // An uncertain read never authorizes a blind restore.
+    focus.readable=false;
+    const int calls=focus.calls;
+    assert(!lease.Release() && lease.Pending() && focus.calls==calls);
+    focus.readable=true; focus.apply=false;
+    assert(!lease.Release() && lease.Pending());
+    focus.apply=true;
+    assert(lease.Release() && focus.current.controller==100);
+    assert(lease.Acquire());
+    // If another system UI/app took focus, relinquish rather than steal.
+    focus.current={200,200};
+    const int externalCalls=focus.calls;
+    assert(!lease.Verify() && lease.Release() && focus.calls==externalCalls);
+    focus.current={200,10}; // ShellUI already owns controller
+    assert(!lease.Acquire() && focus.calls==externalCalls);
+    focus.current={200,300}; // do not assume controller owner == visible app
+    assert(lease.Acquire() && focus.current.controller==10);
+    assert(lease.Release() && focus.current.controller==300);
+    std::cout << "PASS: guarded focus lease, failed IPC recovery, read-back, restoration retry and external focus changes\n";
+    // Boot evidence: no cleanup solely on timeout, unavailable identity,
+    // invalid/legacy record, or increasing uptime on the same kernel session.
+    Lifecycle::Stamp previous{}, current{};
+    previous.bootTag=Lifecycle::BootTag(0xffffffff80000000ULL); previous.uptimeMs=60000;
+    previous=Lifecycle::Seal(previous);
+    current=previous; current.uptimeMs=65000; current=Lifecycle::Seal(current);
+    assert(Lifecycle::Valid(previous) && previous.bootTag!=0);
+    assert(!Lifecycle::NewBoot(previous,current));
+    current.uptimeMs=59500; current=Lifecycle::Seal(current); assert(!Lifecycle::NewBoot(previous,current)); // conservative tolerance
+    current.uptimeMs=1000; current=Lifecycle::Seal(current); assert(Lifecycle::NewBoot(previous,current));
+    current=previous; current.uptimeMs=100000;
+    current.bootTag=Lifecycle::BootTag(0xffffffff81000000ULL); current=Lifecycle::Seal(current);
+    assert(Lifecycle::NewBoot(previous,current)); // later uptime after a different boot
+    current.bootTag=0; current=Lifecycle::Seal(current); assert(!Lifecycle::NewBoot(previous,current));
+    current.uptimeMs=1000; current=Lifecycle::Seal(current); assert(Lifecycle::NewBoot(previous,current));
+    current.bootTag=42; assert(!Lifecycle::NewBoot(previous,current)); // corrupted record
+    current.bootTag=0; current=Lifecycle::Seal(current);
+    previous.version=0; assert(!Lifecycle::NewBoot(previous,current));
+    previous.version=1; previous.magic=0; assert(!Lifecycle::NewBoot(previous,current));
+    previous=Lifecycle::Stamp{}; assert(!Lifecycle::NewBoot(previous,current));
+    assert(Lifecycle::BootTag(0)==0 && Lifecycle::BootTag(0x400000)==0);
+    std::cout << "PASS: boot-scoped attempt records, monotonic rollback, missing/corrupt records, abandoned session cleanup\n";
+    std::cout << "PASS: input snapshot validation, edge/chord detection, menu state, opt-in lifetime, handle ownership and recovery\n";
     std::cout << "PASS: client frame validation, resident session, hide/show, reconnect, scene retry, cleanup, malformed requests and stale ACKs\n";
     std::cout << "PASS: reusable draw API, cached updates, arbitrary RGBA PNGs, validation, ordering, scene change, cleanup, bounded capacity\n";
 }

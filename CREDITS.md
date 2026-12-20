@@ -18,3 +18,29 @@ shsrv components by John Törnblom. The original game receiver, gameplay
 backend, input capture and artwork are excluded. Internal runtime paths
 are isolated and the demo callback is replaced by the library's drawing
 request host. Only the public PS5 Payload SDK is required for building.
+
+## Controller input research (v0.3.0)
+
+- [ps5-dualsense-overlay](https://github.com/erickdavestech/ps5-dualsense-overlay):
+  prior art for read-only pad sampling from ShellUI.
+- [SlipstreamCE PS5 findings](https://github.com/thelinkin3000/SlipstreamCE/blob/main/PS5_FINDINGS.md):
+  controller record and button layout reference.
+- [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk): stub libraries.
+
+The input reader, session snapshots, edge tracker and demo here are new
+minimal implementations. No game-input hooks are included.
+
+## Native controller-focus lease
+
+- **stupiditytries** — [Kabuki](https://github.com/stupiditytries/kabuki-ps5),
+  GPL-3.0-or-later; native controller-focus lease and safe restoration logic.
+- **kalkleven** — [Kabuki 13.60 port](https://github.com/kalkleven/kabuki-ps5-13.60),
+  GPL-3.0-or-later; exact 13.60 fingerprints and owner observation, adapted
+  from [capture-parent.inc](https://github.com/kalkleven/kabuki-ps5-13.60/blob/main/src/daemon/capture-parent.inc)
+  (source blob `ee4e0b1f8b5e7c1c95c6e39e4fc80ed83b803239`).
+- **NightFyre Frameworks** — portable lease state machine, watchdog lifecycle,
+  overlay integration, input-release drain, tests and documentation.
+
+The adapted source in `src/focus.cpp` and `src/FocusLease.hpp` retains
+GPL-3.0-or-later licensing. Kabuki's separate PUI key-event interception,
+game-specific code, artwork and plugins are not included.

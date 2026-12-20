@@ -35,6 +35,15 @@
 #include "pbz-fd-bridge.hpp"
 #include "../unload-protocol.hpp"
 #include "../../HostSession.hpp"
+#include "../../PadReader.hpp"
+
+extern "C" {
+int sceUserServiceGetForegroundUser(int*);
+int scePadGetHandle(int,int,int);
+int scePadOpen(int,int,int,const void*);
+int scePadReadState(int,void*);
+int scePadClose(int);
+}
 
 namespace {
 constexpr long kPbzLogLimit = 8192;

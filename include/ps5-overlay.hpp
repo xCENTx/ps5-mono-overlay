@@ -1,6 +1,6 @@
 #pragma once
 
-// ps5-overlay v0.2.0 | NightFyre Frameworks
+// ps5-overlay v0.3.0 | NightFyre Frameworks
 // A native PUI drawing API for an existing ShellUI UI-thread host.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -9,7 +9,7 @@
 
 namespace NF::Overlay
 {
-    inline constexpr const char* Version = "0.2.0";
+    inline constexpr const char* Version = "0.3.0";
     inline constexpr unsigned MaxCommands = 128;
     inline constexpr unsigned MaxIdBytes = 47;
     inline constexpr unsigned MaxTextBytes = 255;
@@ -37,11 +37,44 @@ namespace NF::Overlay
         HostUnavailable,
         ClientBusy,
         TransportFailed,
-        ProtocolError
+        ProtocolError,
+        FocusUnavailable,
+        FocusCleanupPending,
+        DismissedByPS,
+        DismissedByShare
     };
 
     // Default static archive: call from a normal payload process, one client
     // and one calling thread at a time. Initialize reuses a verified live host.
+    // Digital DualSense button masks. Input reading is opt-in.
+    enum Button : std::uint32_t
+    {
+        Share=0x1, L3=0x2, R3=0x4, Options=0x8, Up=0x10, Right=0x20,
+        Down=0x40, Left=0x80, L2=0x100, R2=0x200,
+        L1=0x400, R1=0x800, Triangle=0x1000, Circle=0x2000,
+        Cross=0x4000, Square=0x8000, PS=0x10000, TouchPad=0x100000
+    };
+    struct InputState
+    {
+        std::uint32_t buttons=0, pressed=0, released=0;
+        bool connected=false;
+        bool IsDown(std::uint32_t mask) const { return connected && mask && (buttons&mask)==mask; }
+        bool WasPressed(std::uint32_t mask) const { return connected && (pressed&mask)!=0; }
+        bool ChordPressed(std::uint32_t mask) const { return IsDown(mask) && WasPressed(mask); }
+        // For applications that own their input dispatch only. This does not
+        // affect independent games or the PS5 system's controller routing.
+        void Consume(std::uint32_t mask) { buttons &= ~mask; pressed &= ~mask; released &= ~mask; }
+    };
+    // First call enables the host reader. In capture mode PS/Create hides
+    // the menu and returns false with DismissedByPS or DismissedByShare.
+    bool PollInput(InputState& input);
+    // Opt-in native controller focus; supporting game scenes only.
+    // Enable before drawing. Visibility changes acquire/release the lease.
+    bool SetInputCapture(bool enabled);
+    bool HasInputCapture();
+
+    // Reuse a confirmed resident host, clean abandoned widgets, or recover
+    // stale runtime state when a new boot is verified.
     bool Initialize();
     bool Show(); // Re-display the last submitted non-empty frame.
     bool Hide(); // Remove widgets, retaining the last frame for Show().
@@ -55,7 +88,8 @@ namespace NF::Overlay
     bool EndFrame();
     void CancelFrame();
 
-    // Remove all owned widgets and release their managed handles.
+    // Remove all owned widgets and release their managed handles. The
+    // standalone client also attempts this on normal process return/exit.
     // If false, the host must keep the callback alive and retry on that UI thread.
     bool Shutdown();
     Error GetLastError();
@@ -603,6 +637,10 @@ namespace NF::Overlay
             case Error::ClientBusy: return "Another overlay client owns the session";
             case Error::TransportFailed: return "Local command transport failed or timed out";
             case Error::ProtocolError: return "Incompatible or malformed overlay message";
+            case Error::FocusUnavailable: return "Controller focus could not be verified";
+            case Error::FocusCleanupPending: return "Controller focus restoration pending";
+            case Error::DismissedByPS: return "Menu dismissed by PS button";
+            case Error::DismissedByShare: return "Menu dismissed by Create/Share button";
         }
         return "Unknown error";
     }
