@@ -54,7 +54,7 @@ boundary against another privileged process. It inherits the reference host's
 shared directory permissions and is not an authenticated remote interface.
 Never expose its files over an untrusted network.
 
-## Controller input (v0.3.0 development)
+## Controller input (v0.3.0)
 
 `PollInput(InputState&)` enables the reader on the resident worker thread,
 not the UI thread. Poll at about 60 Hz. The snapshot contains digital
@@ -84,7 +84,7 @@ closes or polling ceases. Borrowed ShellUI handles are never closed.
 Snapshots are published on changes and a heartbeat, scoped to a session,
 and rejected when stale. Read errors/disconnects trigger a bounded retry.
 
-**Native controller focus (13.60, experimental):** initialize, call
+**Native controller focus (13.60):** initialize, call
 `SetInputCapture(true)` while hidden, then use the normal drawing, visibility,
 and input APIs. Successful `EndFrame()` or `Show()` acquires controller
 ownership for the visible menu. The native setter from Kabuki transfers
@@ -121,8 +121,7 @@ the payload exits; the demo retries pending focus restoration.
 This controls native focus to the running game, not every ShellUI/system
 key event. The opening chord can still reach a game before focus transfer;
 the close-button release drain is bounded. Kabuki also has a separate
-ShellUI key-event gate which is not included. Focus diagnostics are in the overlay's `logs/focus.log`. The focus demo is experimental
-and must be hardware-tested in a safe/paused game scene.
+ShellUI key-event gate which is not included. Focus diagnostics are in the overlay's `logs/focus.log`. The focus demo was hardware-validated on 13.60; always test in a safe/paused game scene.
 
 `InputState::Consume(mask)` remains a cooperative helper that removes
 specified bits from an application-owned input copy without changing
@@ -187,5 +186,5 @@ about the new directory).
   Reboot if focus cannot be restored normally.
 
 No ShellUI event gate, autoload, system-file persistence or automatic
-reboot is included. No line/circle methods yet. The new recovery and
-normal-return paths require console validation.
+reboot is included. No line/circle methods yet. The recovery and
+normal-return paths were hardware-validated on 13.60.

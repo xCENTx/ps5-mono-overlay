@@ -4,15 +4,13 @@ A self-contained C++20 native PlayStation 5 overlay library for ordinary
 homebrew payloads. It manages its resident ShellUI host, Mono/PUI rendering
 backend, local drawing command transport and widget lifecycle internally.
 
-**Version 0.3.0 (controller-input development branch).**
-Read-only controller input has been hardware-validated on 13.60 by the
-maintainer; native focus capture is experimental and awaits console testing.
-The prior v0.2.0 was hardware-validated on firmware 13.60.
-The consolidated library passed three consecutive deployments without rebooting,
-with visible rendering, hide/show and widget cleanup on each. The subsequent
-relocation to the shared NightFyre Frameworks data directory also passed the
-maintainer's console validation on 13.60 (0x13600007). Other firmware versions
-and full resident-image unloading are not validated or supported.
+**Version 0.3.0 — controller input and lifecycle milestone.**
+Hardware-validated on PlayStation 5 firmware 13.60 (0x13600007) by the
+maintainer: native drawing, controller navigation and exclusive game focus,
+PS/Create dismissal, repeated deployment, automatic normal-return cleanup,
+and boot-aware recovery. Other firmware versions and full resident-image
+unloading are not validated or supported. See [CHANGELOG.md](CHANGELOG.md)
+for release changes.
 
 ## Quick start
 
@@ -70,7 +68,7 @@ The same link flags are provided in `ps5-mono-overlay.mk`. No proprietary
 SDK, game-specific code, game-memory access API, controller interception or
 external debug service is required by the consumer.
 
-## Controller demo (development)
+## Controller demo
 
 ```sh
 make controller-demo
@@ -83,7 +81,7 @@ select, and Circle, PS or Create/Share to hide. Close removes the widgets and ex
 leaving the reusable host resident. The original timed rendering demo
 remains available as `make demo`.
 
-### Native controller focus (experimental)
+### Native controller focus (13.60)
 
 The controller demo opts in with `SetInputCapture(true)`. When its menu
 is visible in a game scene, the library attempts Kabuki's native
@@ -114,7 +112,7 @@ Credits: [Kabuki](https://github.com/stupiditytries/kabuki-ps5) and
 [kalkleven's 13.60 port](https://github.com/kalkleven/kabuki-ps5-13.60/blob/main/src/daemon/capture-parent.inc),
 GPL-3.0-or-later.
 
-The wire version changed from v0.2.0. Before testing for the first time, fully reboot and archive only
+The wire version changed from v0.2.0. When upgrading from v0.2.0, fully reboot and archive only
 `/data/NightFyre Frameworks/ps5-mono-overlay/` from v0.2.0. Do not deploy
 the older v0.2.0 ELF alongside this one. The focus extension does not
 change the v0.3.0 wire protocol.
@@ -169,7 +167,7 @@ can be upgraded by a live Hello or by a one-time runtime archive after reboot.
 `make lifecycle-demo` builds `bin/NightFyreLifecycleDemo.elf`, a short
 normal-return test that intentionally omits `Shutdown()`. Run in a safe
 game scene: its menu should disappear and focus should return automatically.
-The reboot recovery and normal-return cleanup still need console testing.
+Reboot recovery and normal-return cleanup were hardware-validated on 13.60.
 
 ## Validation and first hardware test
 
@@ -178,8 +176,9 @@ make host-test
 ```
 
 The desktop tests exercise the original arbitrary-color native backend and
-the new client frame builder, wire validation, resident session, visibility,
-reconnection, stale requests, and native cleanup failures. They are mocks,
+the client frame builder, wire validation, resident session, visibility,
+reconnection, stale requests, native cleanup failures, controller input,
+guarded focus leases, and boot-aware lifetime records. They are mocks,
 not hardware or a PS5 emulator.
 
 For the relocated build, reboot the 13.60 console and archive the old
