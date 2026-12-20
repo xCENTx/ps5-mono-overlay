@@ -6,6 +6,8 @@ Include `ps5-overlay.hpp` and link the default `libps5-overlay.a`.
 | --- | --- |
 | Initialize() | Acquire the exclusive local client lock, reuse a compatible live host or start the host once on firmware 13.60. A new client cleans up abandoned widgets first. |
 | PollInput(input) | Opt in to digital controller snapshots; poll on the consumer thread, preferably before starting a frame. |
+| SetInputCapture(enabled) | Opt in/out while hidden; native game controller-focus lease is acquired on successful display and released on hide/close. |
+| HasInputCapture() | Reports the guardian's most recent verified held state. |
 | BeginFrame() | Start a fresh command list. |
 | DrawRect(id, x, y, w, h, color) | Submit a rectangle. |
 | DrawText(id, x, y, text, size, color) | Submit a native text label. |
@@ -80,13 +82,37 @@ closes or polling ceases. Borrowed ShellUI handles are never closed.
 Snapshots are published on changes and a heartbeat, scoped to a session,
 and rejected when stale. Read errors/disconnects trigger a bounded retry.
 
-**Consumption boundary:** `InputState::Consume(mask)` removes the specified
-button bits/edges from a copy of the state when an application dispatches
-its own controls. It does NOT change the console's focus or suppress input
-in other applications. Exclusive cross-application controller capture
-(including restoring prior ownership on hide/close/crash) is an outstanding
-requirement. Do not test the input demo during gameplay where the same
-button actions could have unwanted effects.
+**Native controller focus (13.60, experimental):** initialize, call
+`SetInputCapture(true)` while hidden, then use the normal drawing, visibility,
+and input APIs. Successful `EndFrame()` or `Show()` acquires controller
+ownership for the visible menu. The native setter from Kabuki transfers
+focus to ShellUI; the guarded read-only observation of the application
+and controller owners checks the exact 13.60 fingerprints and verifies
+read-back before accepting the lease. Focus acquisition fails closed
+if the controller is already owned by ShellUI, either owner is invalid,
+or the firmware/profile cannot be verified. Application and controller
+ownership are stored separately, as in Kabuki.
+
+The guardian serializes the native calls, observes owner changes and
+releases on a 3.5-second polling timeout or application/focus change.
+Normal hide/close waits briefly for menu buttons to be released before
+restoring the original owner; failed restoration is retried. Normal
+exit attempts restoration too. The guardian is a thread of the consumer
+process, not an independent crash supervisor: SIGKILL, a full process
+crash, or a system failure can prevent recovery. Reboot if normal focus
+cannot return. The previous owner is never blindly restored over a
+system dialog or a new application. `Shutdown()` must succeed before
+the payload exits; the demo retries pending focus restoration.
+
+This controls native focus to the running game, not every ShellUI/system
+key event. The opening chord can still reach a game before focus transfer;
+the close-button release drain is bounded. Kabuki also has a separate
+ShellUI key-event gate which is not included. Focus diagnostics are in the overlay's `logs/focus.log`. The focus demo is experimental
+and must be hardware-tested in a safe/paused game scene.
+
+`InputState::Consume(mask)` remains a cooperative helper that removes
+specified bits from an application-owned input copy without changing
+native focus.
 
 After a full reboot, archive the previous overlay's dedicated directory
 before deploying v0.3.0. The new wire version refuses to reuse v0.2.0
@@ -122,7 +148,7 @@ about the new directory).
   archive the logs and remove only the dedicated
   `/data/NightFyre Frameworks/ps5-mono-overlay/` directory after reboot, then retry. Never
   delete the lock while the previous session may still be active.
-- No global controller capture, autoload, system-file persistence or automatic
+- No ShellUI event gate, autoload, system-file persistence or automatic
   reboot is included. No line/circle methods yet.
 
 This conservative recovery boundary is deliberate until the consolidated

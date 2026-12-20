@@ -4,7 +4,9 @@ A self-contained C++20 native PlayStation 5 overlay library for ordinary
 homebrew payloads. It manages its resident ShellUI host, Mono/PUI rendering
 backend, local drawing command transport and widget lifecycle internally.
 
-**Version 0.3.0 (controller-input development branch; hardware validation pending).**
+**Version 0.3.0 (controller-input development branch).**
+Read-only controller input has been hardware-validated on 13.60 by the
+maintainer; native focus capture is experimental and awaits console testing.
 The prior v0.2.0 was hardware-validated on firmware 13.60.
 The consolidated library passed three consecutive deployments without rebooting,
 with visible rendering, hide/show and widget cleanup on each. The subsequent
@@ -81,16 +83,34 @@ select, and Circle to hide. Close removes the widgets and exits the demo,
 leaving the reusable host resident. The original timed rendering demo
 remains available as `make demo`.
 
-**Exclusive input capture is not implemented.** This branch observes input
-and supports cooperative consumption within the consuming application's own
-input dispatch; unrelated games/system UI can still receive the buttons.
-Global focus allocation and restoration must be independently validated
-before calling this branch an exclusive menu. No game process is modified
-by the controller implementation.
+### Native controller focus (experimental)
 
-The wire version changed. Before testing, fully reboot and archive only
+The controller demo opts in with `SetInputCapture(true)`. When its menu
+is visible in a game scene, the library attempts Kabuki's native
+controller-focus transfer to ShellUI, checks the observed owner, and
+restores the previous owner on hide/close. The guardian runs in the
+consumer process and expires its lease if polling stalls. On failed
+acquisition or loss of focus, the demo hides rather than proceeding with
+unowned navigation. No game executable or ShellCore code is patched.
+
+This is the focus-transfer part of Kabuki, **not its ShellUI key-event gate**.
+It is restricted to the exact 13.60 fingerprint profile. Home/system dialogs
+are not supported by exclusive mode; the opening chord can reach the game
+before transfer, and system UI input is not explicitly suppressed.
+The focus path is awaiting hardware validation. Use a safe game scene
+and verify controller return on hide and close; do not force-kill the
+consumer while it holds focus. Recovery from whole-process termination
+may require reboot. Drawing and ordinary read-only input remain available
+without opting in.
+
+Credits: [Kabuki](https://github.com/stupiditytries/kabuki-ps5) and
+[kalkleven's 13.60 port](https://github.com/kalkleven/kabuki-ps5-13.60/blob/main/src/daemon/capture-parent.inc),
+GPL-3.0-or-later.
+
+The wire version changed from v0.2.0. Before testing for the first time, fully reboot and archive only
 `/data/NightFyre Frameworks/ps5-mono-overlay/` from v0.2.0. Do not deploy
-the older ELF alongside this one.
+the older v0.2.0 ELF alongside this one. The focus extension does not
+change the v0.3.0 wire protocol.
 
 ## Architecture
 

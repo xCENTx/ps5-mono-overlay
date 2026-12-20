@@ -2,11 +2,13 @@
 #include "ps5-overlay.hpp"
 #include "ClientFrame.hpp"
 #include "InputTracker.hpp"
+#include "FocusGuard.hpp"
 #include "shellui_injector.hpp"
 #include "stable_sampler/proc_rw_v960.hpp"
 #include "runtime-preflight.h"
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -26,7 +28,8 @@ namespace NF::Overlay
         constexpr const char* ClientLock = PBZ_RUNTIME_DIR "/client.lock";
         int lockFd = -1;
         bool connected = false;
-        bool visible = false, inputEnabled = false;
+        bool visible = false, inputEnabled = false, captureEnabled = false;
+        bool captureExitHook = false, captureOpening = false;
         Client::InputTracker inputTracker;
         std::uint64_t session = 0, sequence = 0, inputRefreshAt=0;
         Client::Frame frame;
@@ -51,7 +54,7 @@ namespace NF::Overlay
         void ReleaseClient()
         {
             frame.Cancel();
-            connected = visible = inputEnabled = false;
+            connected = visible = inputEnabled = captureEnabled = captureOpening = false;
             inputTracker.Reset(); inputRefreshAt=0;
             if (lockFd >= 0) { close(lockFd); lockFd = -1; }
         }
@@ -121,6 +124,50 @@ namespace NF::Overlay
             if (frame.IsOpen()) return Result(Error::FrameAlreadyOpen);
             return Command(op);
         }
+        // Keep the closer/toggle buttons in the menu until released when
+        // possible. Never hold focus indefinitely for a disconnected pad.
+        void DrainMenuButtons()
+        {
+            if (!Focus::Active()) return;
+            constexpr std::uint32_t menuMask=Button::Left|Button::Options|Button::Up|
+                Button::Down|Button::Cross|Button::Circle;
+            const auto start=Now();
+            for (unsigned i=0;i<50;++i)
+            {
+                Wire::PadSnapshot s{};
+                const auto now=Now();
+                if (!ReadRecord(InputPath,s) || s.magic!=Wire::Magic ||
+                    s.version!=Wire::Version || s.session!=session || !s.connected ||
+                    !now || now<s.sampledAt || now-s.sampledAt>1000 ||
+                    !(s.buttons&menuMask) || now-start>=1000)
+                    break;
+                if (!Focus::Renew()) break;
+                usleep(20000);
+            }
+        }
+        bool ReleaseFocus(bool drain=false)
+        {
+            captureOpening=false;
+            if (!captureEnabled) return true;
+            if (drain) DrainMenuButtons();
+            return Focus::Release();
+        }
+        bool CaptureAfterRender(bool success)
+        {
+            if (!captureEnabled) return success;
+            const auto error=lastError;
+            if (success && visible && (captureOpening ? Focus::Renew() : Focus::Acquire()))
+            {
+                captureOpening=true;
+                return Result(Error::None);
+            }
+            // A failed focus acquisition must never leave an interactive
+            // overlay drawn with the controller still routed to the game.
+            const bool restored=ReleaseFocus();
+            (void)Command(Wire::Op::Hide);
+            return Result(!restored ? Error::FocusCleanupPending :
+                          success ? Error::FocusUnavailable : error);
+        }
     }
 
     bool Initialize()
@@ -172,6 +219,29 @@ namespace NF::Overlay
         connected=true;
         return Result(Error::None);
     }
+    bool SetInputCapture(bool enabled)
+    {
+        if (!connected) return Result(Error::NotInitialized);
+        if (frame.IsOpen()) return Result(Error::FrameAlreadyOpen);
+        if (enabled==captureEnabled) return Result(Error::None);
+        if (!enabled)
+        {
+            if (visible) return Result(Error::InvalidArgument);
+            if (!ReleaseFocus(true) || !Focus::Stop())
+                return Result(Error::FocusCleanupPending);
+            captureEnabled=false; return Result(Error::None);
+        }
+        if (visible) return Result(Error::InvalidArgument); // opt in before drawing
+        if (!Focus::Start()) return Result(Error::FocusUnavailable);
+        if (!captureExitHook)
+        {
+            std::atexit([]{ while (!Focus::Stop()) usleep(100000); });
+            captureExitHook=true;
+        }
+        captureEnabled=true;
+        return Result(Error::None);
+    }
+    bool HasInputCapture() { return captureEnabled && Focus::Active(); }
     bool PollInput(InputState& input)
     {
         input={};
@@ -179,7 +249,12 @@ namespace NF::Overlay
         const auto now=Now();
         if (!inputEnabled || now>=inputRefreshAt)
         {
-            if (!Control(Wire::Op::EnableInput)) { inputTracker.Reset(); return false; }
+            if (!Control(Wire::Op::EnableInput))
+            {
+                inputTracker.Reset();
+                if (captureEnabled && (captureOpening || Focus::Active())) (void)Hide();
+                return false;
+            }
             inputEnabled=true;
             inputRefreshAt=Now()+2000;
         }
@@ -187,7 +262,14 @@ namespace NF::Overlay
         if (!ReadRecord(InputPath,sample) || !inputTracker.Consume(sample,session,Now(),input))
         {
             inputTracker.Reset();
+            if (captureEnabled && (captureOpening || visible || Focus::Active())) (void)Hide();
             return Result(Error::TransportFailed);
+        }
+        if (captureEnabled && captureOpening && (!visible || !input.connected || !Focus::Renew()))
+        {
+            input={};
+            const bool hidden=Hide();
+            return Result(hidden ? Error::FocusUnavailable : lastError);
         }
         return Result(Error::None);
     }
@@ -200,16 +282,43 @@ namespace NF::Overlay
     {
         if (!connected) return Result(Error::NotInitialized);
         const auto e=frame.Finish();
-        return e == Error::None ? Exchange(frame.request) : Result(e);
+        if (e!=Error::None) return Result(e);
+        if (!frame.request.header.count)
+        {
+            const bool removed=Exchange(frame.request);
+            const auto error=lastError;
+            const bool restored=ReleaseFocus(true);
+            return Result(!restored ? Error::FocusCleanupPending : removed ? Error::None : error);
+        }
+        return CaptureAfterRender(Exchange(frame.request));
     }
     void CancelFrame() { frame.Cancel(); Result(Error::None); }
-    bool Show() { return Control(Wire::Op::Show); }
-    bool Hide() { return Control(Wire::Op::Hide); }
+    bool Show()
+    {
+        if (!connected || frame.IsOpen()) return Control(Wire::Op::Show);
+        return CaptureAfterRender(Control(Wire::Op::Show));
+    }
+    bool Hide()
+    {
+        if (!connected || frame.IsOpen()) return Control(Wire::Op::Hide);
+        const bool removed=Control(Wire::Op::Hide);
+        const auto error=lastError;
+        const bool restored=ReleaseFocus(true);
+        return Result(!restored ? Error::FocusCleanupPending : removed ? Error::None : error);
+    }
     bool IsVisible() { return Control(Wire::Op::Status) && visible; }
     bool Shutdown()
     {
         if (!connected) return Result(Error::None);
         frame.Cancel();
+        // Hide first, then return controller ownership and confirm cleanup.
+        if (captureEnabled)
+        {
+            (void)Command(Wire::Op::Hide);
+            if (!ReleaseFocus(true) || !Focus::Stop())
+                return Result(Error::FocusCleanupPending);
+            captureEnabled=false;
+        }
         if (!Command(Wire::Op::Close)) return false; // Retain client ownership on failure.
         ReleaseClient(); return Result(Error::None);
     }
@@ -234,6 +343,8 @@ namespace NF::Overlay
             case Error::ClientBusy: return "Another overlay client owns the session";
             case Error::TransportFailed: return "Local command transport failed or timed out";
             case Error::ProtocolError: return "Incompatible or malformed overlay message";
+            case Error::FocusUnavailable: return "Controller focus could not be verified";
+            case Error::FocusCleanupPending: return "Controller focus restoration pending";
         }
         return "Unknown error";
     }

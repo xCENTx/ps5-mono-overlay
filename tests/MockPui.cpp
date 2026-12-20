@@ -2,6 +2,7 @@
 #include "../src/ClientFrame.hpp"
 #include "../src/InputTracker.hpp"
 #include "../host/PadReader.hpp"
+#include "../src/FocusLease.hpp"
 #include "../examples/controller-menu.hpp"
 // Host-only test of the renderer's retained widgets and lifecycle.
 #include "ps5-overlay.hpp"
@@ -479,6 +480,49 @@ int main()
     reading=1;
     assert(reader.Read(504).connected && openCount==2);
     reader.Stop(); assert(closeCount==2);
+    // Kabuki-style portable focus lease: the platform setter is mocked.
+    struct MockFocus
+    {
+        Focus::Snapshot current{100,100};
+        bool readable=true, apply=true;
+        int rc=0, calls=0;
+    } focus;
+    Focus::Lease lease({&focus,
+        [](void* ctx,Focus::Snapshot& s) {
+            auto& f=*static_cast<MockFocus*>(ctx);
+            s=f.current;return f.readable;
+        },
+        [](void* ctx,int app) {
+            auto& f=*static_cast<MockFocus*>(ctx);
+            ++f.calls;if(f.apply)f.current.controller=app;return f.rc;
+        },10});
+    assert(lease.Acquire() && lease.Pending() && lease.Verify());
+    assert(focus.current.controller==10 && focus.calls==1);
+    assert(lease.Release() && focus.current.controller==100 && focus.calls==2);
+    // An IPC error that actually changed ownership must restore it.
+    focus.rc=-1;
+    assert(!lease.Acquire() && !lease.Pending() && focus.current.controller==100);
+    focus.rc=0;
+    assert(lease.Acquire());
+    // An uncertain read never authorizes a blind restore.
+    focus.readable=false;
+    const int calls=focus.calls;
+    assert(!lease.Release() && lease.Pending() && focus.calls==calls);
+    focus.readable=true; focus.apply=false;
+    assert(!lease.Release() && lease.Pending());
+    focus.apply=true;
+    assert(lease.Release() && focus.current.controller==100);
+    assert(lease.Acquire());
+    // If another system UI/app took focus, relinquish rather than steal.
+    focus.current={200,200};
+    const int externalCalls=focus.calls;
+    assert(!lease.Verify() && lease.Release() && focus.calls==externalCalls);
+    focus.current={200,10}; // ShellUI already owns controller
+    assert(!lease.Acquire() && focus.calls==externalCalls);
+    focus.current={200,300}; // do not assume controller owner == visible app
+    assert(lease.Acquire() && focus.current.controller==10);
+    assert(lease.Release() && focus.current.controller==300);
+    std::cout << "PASS: guarded focus lease, failed IPC recovery, read-back, restoration retry and external focus changes\n";
     std::cout << "PASS: input snapshot validation, edge/chord detection, menu state, opt-in lifetime, handle ownership and recovery\n";
     std::cout << "PASS: client frame validation, resident session, hide/show, reconnect, scene retry, cleanup, malformed requests and stale ACKs\n";
     std::cout << "PASS: reusable draw API, cached updates, arbitrary RGBA PNGs, validation, ordering, scene change, cleanup, bounded capacity\n";

@@ -37,7 +37,9 @@ namespace NF::Overlay
         HostUnavailable,
         ClientBusy,
         TransportFailed,
-        ProtocolError
+        ProtocolError,
+        FocusUnavailable,
+        FocusCleanupPending
     };
 
     // Default static archive: call from a normal payload process, one client
@@ -62,6 +64,10 @@ namespace NF::Overlay
         void Consume(std::uint32_t mask) { buttons &= ~mask; pressed &= ~mask; released &= ~mask; }
     };
     bool PollInput(InputState& input); // First call enables the host reader.
+    // Opt-in native controller focus; supporting game scenes only.
+    // Enable before drawing. Visibility changes acquire/release the lease.
+    bool SetInputCapture(bool enabled);
+    bool HasInputCapture();
 
     bool Initialize();
     bool Show(); // Re-display the last submitted non-empty frame.
@@ -624,6 +630,8 @@ namespace NF::Overlay
             case Error::ClientBusy: return "Another overlay client owns the session";
             case Error::TransportFailed: return "Local command transport failed or timed out";
             case Error::ProtocolError: return "Incompatible or malformed overlay message";
+            case Error::FocusUnavailable: return "Controller focus could not be verified";
+            case Error::FocusCleanupPending: return "Controller focus restoration pending";
         }
         return "Unknown error";
     }

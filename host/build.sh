@@ -20,7 +20,7 @@ python3 "$v/embed_binary.py" "$b/renderer.elf" "$b/renderer-blob.cpp"
 bash "$sdk/bin/prospero-clang" "${flags[@]}" -c "$g/stable_elfldr_bridge.c" -o "$b/bridge.o"
 bash "$sdk/bin/prospero-clang" "${flags[@]}" -c "$v/shsrv/pt.c" -o "$b/pt.o"
 objects=("$b/bridge.o" "$b/pt.o")
-for source in "$root/src/client.cpp" "$v/pbz-fd-bridge.cpp" "$b/renderer-blob.cpp" \
+for source in "$root/src/client.cpp" "$root/src/focus.cpp" "$v/pbz-fd-bridge.cpp" "$b/renderer-blob.cpp" \
     "$g/shellui_injector.cpp" "$g/shellui_hook_controller.cpp" "$g/stable_shellui_injector.cpp" \
     "$g/remote_call.cpp" "$v/deps/stable_sampler/proc_rw_v960.cpp"; do
     name="$(basename "$source" .cpp)"
