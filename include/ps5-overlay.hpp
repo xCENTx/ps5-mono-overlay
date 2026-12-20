@@ -1,6 +1,6 @@
 #pragma once
 
-// ps5-overlay v0.1.0 | NightFyre Frameworks
+// ps5-overlay v0.2.0 | NightFyre Frameworks
 // A native PUI drawing API for an existing ShellUI UI-thread host.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -9,7 +9,7 @@
 
 namespace NF::Overlay
 {
-    inline constexpr const char* Version = "0.1.0";
+    inline constexpr const char* Version = "0.2.0";
     inline constexpr unsigned MaxCommands = 128;
     inline constexpr unsigned MaxIdBytes = 47;
     inline constexpr unsigned MaxTextBytes = 255;
@@ -31,11 +31,24 @@ namespace NF::Overlay
         RuntimeUnavailable,
         SceneUnavailable,
         NativeCallFailed,
-        CleanupPending
+        CleanupPending,
+        NotInitialized,
+        UnsupportedFirmware,
+        HostUnavailable,
+        ClientBusy,
+        TransportFailed,
+        ProtocolError
     };
 
-    // All calls use the same existing Mono-attached ShellUI UI thread.
-    // Draw functions only submit commands; EndFrame applies the widget changes.
+    // Default static archive: call from a normal payload process, one client
+    // and one calling thread at a time. Initialize reuses a verified live host.
+    bool Initialize();
+    bool Show(); // Re-display the last submitted non-empty frame.
+    bool Hide(); // Remove widgets, retaining the last frame for Show().
+    bool IsVisible(); // Ask the host whether it last attached the widgets.
+
+    // Frame submission. The advanced native-backend build instead calls these
+    // on an existing Mono-attached ShellUI UI thread.
     bool BeginFrame();
     bool DrawRect(const char* id, float x, float y, float width, float height, Color color);
     bool DrawText(const char* id, float x, float y, const char* text, int size = 20, Color color = {});
@@ -231,7 +244,7 @@ namespace NF::Overlay
             return nullptr;
         }
 
-        bool Initialize()
+        bool InitializeNative()
         {
             // This must already be a Mono-attached ShellUI UI thread.
             domain = mono_domain_get();
@@ -533,7 +546,7 @@ namespace NF::Overlay
             lastError = Error::None;
             return true;
         }
-        if (!initialized && !Initialize()) return Fail(Error::RuntimeUnavailable);
+        if (!initialized && !InitializeNative()) return Fail(Error::RuntimeUnavailable);
 
         Pin sceneRoot(CurrentRoot());
         if (!sceneRoot.Get())
@@ -584,6 +597,12 @@ namespace NF::Overlay
             case Error::SceneUnavailable: return "ShellUI Game scene unavailable";
             case Error::NativeCallFailed: return "PUI widget call failed";
             case Error::CleanupPending: return "Widget cleanup must be retried";
+            case Error::NotInitialized: return "Overlay client is not initialized";
+            case Error::UnsupportedFirmware: return "Firmware is outside the supported test family";
+            case Error::HostUnavailable: return "Resident host could not be confirmed";
+            case Error::ClientBusy: return "Another overlay client owns the session";
+            case Error::TransportFailed: return "Local command transport failed or timed out";
+            case Error::ProtocolError: return "Incompatible or malformed overlay message";
         }
         return "Unknown error";
     }

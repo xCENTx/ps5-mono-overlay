@@ -1,0 +1,209 @@
+// Standalone consumer API. All PUI calls execute in the resident host.
+#include "ps5-overlay.hpp"
+#include "ClientFrame.hpp"
+#include "shellui_injector.hpp"
+#include "stable_sampler/proc_rw_v960.hpp"
+#include "runtime-preflight.h"
+#include <cerrno>
+#include <cstdio>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+namespace NF::Overlay
+{
+    namespace
+    {
+        constexpr const char* RequestPath = PBZ_RUNTIME_DIR "/request.bin";
+        constexpr const char* RequestTemp = PBZ_RUNTIME_DIR "/request.tmp";
+        constexpr const char* ResponsePath = PBZ_RUNTIME_DIR "/response.bin";
+        constexpr const char* Attempt = PBZ_RUNTIME_DIR "/attempt.lock";
+        constexpr const char* Marker = PBZ_RUNTIME_DIR "/renderer.pid";
+        constexpr const char* ClientLock = PBZ_RUNTIME_DIR "/client.lock";
+        int lockFd = -1;
+        bool connected = false;
+        bool visible = false;
+        std::uint64_t session = 0, sequence = 0;
+        Client::Frame frame;
+        Wire::Request control;
+        Error lastError = Error::None;
+
+        bool Result(Error e) { lastError = e; return e == Error::None; }
+        std::uint64_t Now()
+        {
+            timespec t{};
+            if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) return 0;
+            return std::uint64_t(t.tv_sec)*1000 + std::uint64_t(t.tv_nsec)/1000000;
+        }
+        std::uint64_t NewSession()
+        {
+            timespec a{}, b{};
+            if (clock_gettime(CLOCK_MONOTONIC, &a) || clock_gettime(CLOCK_REALTIME, &b)) return 0;
+            const auto x = (std::uint64_t(a.tv_sec)<<32) ^ std::uint64_t(a.tv_nsec) ^
+                (std::uint64_t(b.tv_sec)<<16) ^ std::uint64_t(b.tv_nsec) ^ std::uint64_t(getpid());
+            return x ? x : 1;
+        }
+        void ReleaseClient()
+        {
+            frame.Cancel();
+            connected = visible = false;
+            if (lockFd >= 0) { close(lockFd); lockFd = -1; }
+        }
+        bool Exists(const char* path)
+        {
+            struct stat info{};
+            return lstat(path,&info) == 0 || errno != ENOENT;
+        }
+        bool Publish(const Wire::Request& r)
+        {
+            const int fd = open(RequestTemp,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC,0666);
+            if (fd < 0) return false;
+            // ShellUI accesses this dedicated file through the reference FD bridge.
+            if (fchmod(fd,0666)) { close(fd); return false; }
+            const auto* data = reinterpret_cast<const char*>(&r);
+            std::size_t sent = 0;
+            while (sent < sizeof r)
+            {
+                const auto n = write(fd,data+sent,sizeof r-sent);
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) { close(fd); return false; }
+                sent += static_cast<std::size_t>(n);
+            }
+            if (close(fd)) return false;
+            return std::rename(RequestTemp,RequestPath) == 0;
+        }
+        bool ReadReply(Wire::Response& r)
+        {
+            const int fd = open(ResponsePath,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+            if (fd < 0) return false;
+            FILE* fp = fdopen(fd,"rb");
+            if (!fp) { close(fd); return false; }
+            bool ok = std::fread(&r,1,sizeof r,fp)==sizeof r && std::fgetc(fp)==EOF && !std::ferror(fp);
+            if (std::fclose(fp)) ok = false;
+            return ok;
+        }
+        bool Exchange(Wire::Request& r)
+        {
+            r.header.session=session; r.header.sequence=++sequence;
+            if (!Wire::Valid(r)) return Result(Error::ProtocolError);
+            if (!Publish(r)) return Result(Error::TransportFailed);
+            // Bounded wait. A late response cannot acknowledge a different request.
+            const auto start = Now();
+            for (unsigned attempt=0; attempt<200; ++attempt)
+            {
+                Wire::Response response{};
+                if (ReadReply(response) && Wire::Matches(response,r.header))
+                {
+                    visible = response.visible != 0;
+                    return Result(static_cast<Error>(response.error));
+                }
+                const auto now=Now();
+                if (start && now && now-start>=2000) break;
+                usleep(10000);
+            }
+            visible=false;
+            return Result(Error::TransportFailed);
+        }
+        bool Command(Wire::Op op)
+        {
+            control.header = {}; control.header.op = op;
+            return Exchange(control);
+        }
+        bool Control(Wire::Op op)
+        {
+            if (!connected) return Result(Error::NotInitialized);
+            if (frame.IsOpen()) return Result(Error::FrameAlreadyOpen);
+            return Command(op);
+        }
+    }
+
+    bool Initialize()
+    {
+        if (connected) return Result(Error::None);
+        // Match the sole hardware-validated test firmware; do not guess on others.
+        if ((common_fps::ps5::stable_sampler::firmware_sdk_version() & 0xffff0000u) != 0x13600000u)
+            return Result(Error::UnsupportedFirmware);
+        if (!pbz_prepare_data_folders()) return Result(Error::HostUnavailable);
+        lockFd = open(ClientLock,O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
+        if (lockFd < 0) return Result(Error::TransportFailed);
+        if (flock(lockFd,LOCK_EX|LOCK_NB))
+        {
+            ReleaseClient(); return Result(Error::ClientBusy);
+        }
+        session=NewSession(); sequence=0;
+        if (!session) { ReleaseClient(); return Result(Error::TransportFailed); }
+
+        // A prior attempt can only be reused after the live host answers a fresh Hello.
+        // Never stack another host if the marker or attempt state is uncertain.
+        if (!Exists(Attempt))
+        {
+            if (Exists(Marker)) { ReleaseClient(); return Result(Error::HostUnavailable); }
+            int guard=open(Attempt,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+            if (guard<0) { ReleaseClient(); return Result(Error::HostUnavailable); }
+            close(guard);
+            // Publish a harmless empty placeholder before the worker starts reading.
+            control.header={}; // session and sequence stay zero, so it is ignored.
+            if (!pbz_runtime_preflight() || !Publish(control) ||
+                !common_fps::ps5::ensure_shellui_renderer())
+            {
+                ReleaseClient(); return Result(Error::HostUnavailable);
+            }
+        }
+        if (!Command(Wire::Op::Hello))
+        {
+            const auto e=lastError;
+            ReleaseClient();
+            return Result(e == Error::TransportFailed ? Error::HostUnavailable : e);
+        }
+        connected=true;
+        return Result(Error::None);
+    }
+    bool BeginFrame() { return connected ? Result(frame.Begin()) : Result(Error::NotInitialized); }
+    bool DrawRect(const char* id,float x,float y,float w,float h,Color c)
+    { return connected ? Result(frame.Rect(id,x,y,w,h,c)) : Result(Error::NotInitialized); }
+    bool DrawText(const char* id,float x,float y,const char* value,int size,Color c)
+    { return connected ? Result(frame.Text(id,x,y,value,size,c)) : Result(Error::NotInitialized); }
+    bool EndFrame()
+    {
+        if (!connected) return Result(Error::NotInitialized);
+        const auto e=frame.Finish();
+        return e == Error::None ? Exchange(frame.request) : Result(e);
+    }
+    void CancelFrame() { frame.Cancel(); Result(Error::None); }
+    bool Show() { return Control(Wire::Op::Show); }
+    bool Hide() { return Control(Wire::Op::Hide); }
+    bool IsVisible() { return Control(Wire::Op::Status) && visible; }
+    bool Shutdown()
+    {
+        if (!connected) return Result(Error::None);
+        frame.Cancel();
+        if (!Command(Wire::Op::Close)) return false; // Retain client ownership on failure.
+        ReleaseClient(); return Result(Error::None);
+    }
+    Error GetLastError() { return lastError; }
+    const char* GetErrorString(Error error)
+    {
+        switch (error)
+        {
+            case Error::None: return "No error";
+            case Error::FrameAlreadyOpen: return "A frame is already open";
+            case Error::FrameNotOpen: return "No frame is open";
+            case Error::InvalidArgument: return "Invalid drawing argument";
+            case Error::DuplicateId: return "Duplicate widget ID";
+            case Error::CapacityExceeded: return "Draw command limit reached";
+            case Error::RuntimeUnavailable: return "Mono/PUI runtime unavailable";
+            case Error::SceneUnavailable: return "ShellUI Game scene unavailable";
+            case Error::NativeCallFailed: return "PUI widget call failed";
+            case Error::CleanupPending: return "Widget cleanup must be retried";
+            case Error::NotInitialized: return "Overlay client is not initialized";
+            case Error::UnsupportedFirmware: return "Firmware is outside the supported test family";
+            case Error::HostUnavailable: return "Resident host could not be confirmed";
+            case Error::ClientBusy: return "Another overlay client owns the session";
+            case Error::TransportFailed: return "Local command transport failed or timed out";
+            case Error::ProtocolError: return "Incompatible or malformed overlay message";
+        }
+        return "Unknown error";
+    }
+}

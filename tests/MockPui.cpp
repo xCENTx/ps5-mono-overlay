@@ -1,3 +1,5 @@
+#include "../host/HostSession.hpp"
+#include "../src/ClientFrame.hpp"
 // Host-only test of the renderer's retained widgets and lifecycle.
 #include "ps5-overlay.hpp"
 
@@ -346,5 +348,69 @@ int main()
     assert(EndFrame() && rootB.children.size() == MaxCommands && handles.size() == MaxCommands + 1);
     assert(Shutdown());
     assert(rootB.children.empty() && handles.empty());
+    // Client command builder and host session use the same drawing backend as above.
+    static Client::Frame client;
+    static Host::Session host;
+    static Wire::Request command;
+    command.header.session=123; command.header.sequence=1; command.header.op=Wire::Op::Hello;
+    auto ack=host.Process(command);
+    assert(Wire::Matches(ack,command.header) && ack.error==0 && !ack.visible);
+    assert(client.Begin()==Error::None);
+    assert(client.Rect("panel",5,10,120,100,red)==Error::None);
+    assert(client.Text("title",10,20,"Resident",24,green)==Error::None);
+    assert(client.Finish()==Error::None);
+    client.request.header.session=123; client.request.header.sequence=2;
+    assert(Wire::Valid(client.request));
+    ack=host.Process(client.request);
+    assert(ack.error==0 && ack.visible && rootB.children.size()==2);
+    assert(rootB.children[1]->text=="Resident");
+    command.header.op=Wire::Op::Hide; command.header.sequence=3;
+    ack=host.Process(command);
+    assert(ack.error==0 && !ack.visible && handles.empty());
+    command.header.op=Wire::Op::Show; command.header.sequence++;
+    ack=host.Process(command);
+    assert(ack.error==0 && ack.visible && rootB.children.size()==2);
+    assert(host.Process(command).error==static_cast<unsigned>(Error::ProtocolError));
+    currentRoot=&rootA;
+    host.Refresh();
+    assert(rootB.children.empty() && rootA.children.size()==2);
+    // Malformed command and another logical session cannot replace the UI.
+    client.request.commands[1].kind=static_cast<Wire::Kind>(999);
+    assert(host.Process(client.request).error==static_cast<unsigned>(Error::ProtocolError));
+    command.header.session=999; command.header.op=Wire::Op::Hide;
+    assert(host.Process(command).error==static_cast<unsigned>(Error::ProtocolError));
+    command.header.session=123; command.header.op=Wire::Op::Close; command.header.sequence++;
+    failRemove=true;
+    assert(host.Process(command).error==static_cast<unsigned>(Error::CleanupPending));
+    failRemove=false;
+    host.Refresh();
+    assert(handles.empty());
+    command.header.sequence++;
+    assert(host.Process(command).error==0);
+    // A Close whose response was lost may be safely retried.
+    command.header.sequence++;
+    assert(host.Process(command).error==0 && handles.empty());
+
+    // New client reuses the same resident session without reinitializing its host.
+    command.header.session=456; command.header.sequence=1; command.header.op=Wire::Op::Hello;
+    assert(host.Process(command).error==0);
+    assert(client.Begin()==Error::None);
+    assert(client.Text("new",0,0,"Fresh session",20,{})==Error::None);
+    assert(client.Finish()==Error::None);
+    client.request.header.session=456; client.request.header.sequence=2;
+    currentRoot=nullptr;
+    assert(host.Process(client.request).error==static_cast<unsigned>(Error::SceneUnavailable));
+    currentRoot=&rootB; host.Refresh();
+    assert(rootB.children.size()==1);
+    command.header.op=Wire::Op::Close; command.header.sequence=3;
+    assert(host.Process(command).error==0 && handles.empty());
+    assert(client.Begin()==Error::None);
+    assert(client.Rect("a",0,0,1,1,{})==Error::None);
+    assert(client.Text("a",0,0,"duplicate",20,{})==Error::DuplicateId);
+    assert(client.Finish()==Error::DuplicateId);
+    auto stale=Wire::Reply(command.header,Error::None,false);
+    command.header.sequence++;
+    assert(!Wire::Matches(stale,command.header));
+    std::cout << "PASS: client frame validation, resident session, hide/show, reconnect, scene retry, cleanup, malformed requests and stale ACKs\n";
     std::cout << "PASS: reusable draw API, cached updates, arbitrary RGBA PNGs, validation, ordering, scene change, cleanup, bounded capacity\n";
 }

@@ -1,100 +1,69 @@
-# Usage
+# Consumer API
 
-## Integration model
+Include `ps5-overlay.hpp` and link the default `libps5-overlay.a`.
 
-Your own application controls state and decides what to display. The library only synchronizes the display list with native widgets:
+| Function | Contract |
+| --- | --- |
+| Initialize() | Acquire the exclusive local client lock, reuse a compatible live host or start the host once on firmware 13.60. A new client cleans up abandoned widgets first. |
+| BeginFrame() | Start a fresh command list. |
+| DrawRect(id, x, y, w, h, color) | Submit a rectangle. |
+| DrawText(id, x, y, text, size, color) | Submit a native text label. |
+| EndFrame() | Transfer the complete frame and wait for the UI-thread response. An empty frame hides the widgets. |
+| CancelFrame() | Discard only the pending frame, not the last visible frame. |
+| Hide() | Remove owned widgets; preserve the last non-empty frame. |
+| Show() | Re-display the last non-empty frame for the current client. |
+| IsVisible() | Query whether the host last attached its widgets successfully. This is not a guarantee that another system scene does not cover them. |
+| Shutdown() | Remove owned widgets and release the client lock after acknowledgement. The reusable host stays resident. |
+| GetLastError() / GetErrorString(error) | Check an operation's result. |
 
-```text
-Application UI state
-       |
-BeginFrame / DrawRect / DrawText / EndFrame
-       |
- ps5-overlay native PUI backend (existing ShellUI UI thread)
-       |
- Game scene RootWidget -> ImageBox + Label
-```
+Use a single calling thread per client, and only one active client process
+at a time. A failed Shutdown retains ownership so the caller can retry.
+Closing the process releases the OS client lock, but does not guarantee
+widget cleanup; a subsequent Initialize performs cleanup before starting.
+There is no full resident-image unload yet.
 
-The library has no controller API, no trainer logic, no network service, no process-loading machinery and no own execution loop. The caller provides an existing compatible ShellUI UI-thread callback. Submitting draw commands in an arbitrary process cannot display the overlay; the PUI objects are local to the renderer host.
+Rectangles and labels have unique stable IDs per frame. The limits are 128
+commands, 47-byte IDs, 255-byte UTF-8 text and font sizes 1–128. Duplicate IDs,
+non-finite coordinates, invalid dimensions, or exceeding capacity reject the
+entire pending frame. This is a retained PUI abstraction, not a high-frequency
+GPU drawing API; only rectangles and text are supported.
 
-## Drawing rectangles and text
+## Transport and errors
 
-Coordinates are in the native logical UI canvas (the reference uses 1920 × 1080). Positions and sizes are floating-point values. RGBA uses 8-bit channels; `a=0` is transparent, `a=255` is opaque.
+The default client uses a dedicated local file mailbox. The resident worker
+reads complete fixed-size versioned requests (no pointers) and publishes
+responses atomically; only the existing UI thread calls PUI. Requests and
+responses include a session and sequence. A response must match the current
+request. The host validates lengths, counts, command kinds, terminated
+strings, geometry and session/sequence. A local rendering operation has a
+bounded wait (about two seconds, excluding startup). The initial host
+startup has its own longer bounded wait. No network listener is created.
 
-```cpp
-using namespace NF::Overlay;
+A missing scene or native error can produce a failed EndFrame/Show result.
+The desired frame remains queued for retry while the scene changes; Hide or
+Shutdown cancels that desired display. A transport timeout is not proof
+that a command did not execute; for critical cleanup, retry Shutdown and
+wait for acknowledgement. IsVisible reports the last attachment state,
+not pixels observed by a person.
 
-if (BeginFrame())
-{
-    DrawRect("window", 80, 90, 350, 180, {18, 24, 33, 240});
-    DrawText("heading", 96, 106, "Diagnostics", 26, {255, 255, 255, 255});
-    DrawText("status", 96, 150, "Renderer ready", 18, {100, 220, 180, 255});
-    EndFrame();
-}
-```
+The file mailbox is for cooperative **trusted local homebrew**, not a security
+boundary against another privileged process. It inherits the reference host's
+shared directory permissions and is not an authenticated remote interface.
+Never expose its files over an untrusted network.
 
-`DrawRect` uses an embedded-at-runtime, generated 16 × 16 solid-color PNG stretched through a native `ImageBox`. `DrawText` uses a PUI `Label` and native font/color values. No artwork, image files, third-party image decoder or OpenGL/Vulkan dependency is required by this library.
+## Restart and recovery
 
-## IDs and drawing order
+- First Initialize creates an attempt marker in a dedicated runtime folder.
+- Later clients must receive a fresh Hello response. The library does not
+  blindly load another image if it cannot establish that the existing host
+  is live. A crashed host or a stale marker fails closed.
+- The original one-attempt marker is intentionally retained even when
+  Shutdown succeeds. If there is no live host after a full console reboot,
+  archive the logs and remove only the dedicated
+  `/data/NightFyreOverlay-v1/` directory after reboot, then retry. Never
+  delete the lock while the previous session may still be active.
+- No controller handling, autoload, system-file persistence or automatic
+  reboot is included. No line/circle methods yet.
 
-- IDs are case-sensitive strings, unique in each frame. Use the same ID for the same visual object on subsequent frames.
-- Submit back-to-front: background first, highlights next, text last. Later commands appear above earlier ones in the native widget tree.
-- A changed position, rectangle color/size, label text/font/color updates the appropriate property without recreating the widget.
-- Changed IDs, count, object type, order or root scene trigger an owned-widget rebuild to preserve z-order. Other ShellUI widgets are not removed.
-- Submit the whole desired menu on each callback, not just changed items. The library does its own retained-mode caching.
-- An empty valid frame removes all owned widgets (hide). A later frame rebuilds them (show).
-- Limits per frame: 128 commands, ID length at most 47 bytes, text length at most 255 bytes, font size 1–128 logical units. Coordinates must be finite, rectangle dimensions strictly positive. Strings must be valid, null-terminated C strings; the library copies them during submission.
-
-## Visual menu state
-
-`examples/demo.cpp` provides a three-row menu with a highlight rectangle. Selection and a passive ON/OFF visual value are supplied by the caller:
-
-```cpp
-bool RenderDemo(bool visible, unsigned selected, bool enabled);
-
-// Existing host UI callback, reading caller-owned state:
-RenderDemo(true, 1, false);
-```
-
-The example does not consume any controller input or manipulate game state. It exists to illustrate composing your own menu with the primitives.
-
-## Error handling
-
-All frame, draw and shutdown operations return a boolean (except `CancelFrame`). EndFrame is the only frame operation that touches native PUI widgets. An invalid or duplicate-ID submission poisons the pending frame: `EndFrame()` returns false before mutating the last valid UI. Call `CancelFrame()` to abandon the frame intentionally.
-
-```cpp
-if (!NF::Overlay::EndFrame())
-{
-    const char* error = NF::Overlay::GetErrorString(NF::Overlay::GetLastError());
-    // Log/report this using your host application's own facilities.
-    (void)error;
-}
-```
-
-If a native call fails during application, the library attempts to remove its own partial widgets; a cleanup failure is reported separately and must be retried on the UI thread. Unlike a submission-validation error, a native-call failure may remove the previously visible tree. A temporarily unavailable scene/runtime is not a successful frame; retry at the next host update. Do not use a busy loop on the UI thread.
-
-## Cleanup
-
-Stop submitting new frames; call `Shutdown()` on the same UI thread until it succeeds. Keep the caller's UI callback alive while cleanup is pending. Only after successful shutdown may the host itself terminate or stop dispatching to the library. No method unhooks, unloads or ends the existing host.
-
-One library instance owns one set of widgets per loaded host component. Do not call it concurrently, from an external payload, or from a background receiver thread. Shut down before changing or destroying the managed host/domain. For another independent window, use distinct IDs in the same frame.
-
-## Build integration with an existing native renderer
-
-With the static archive, add its include and library paths to the **existing ShellUI host** build, not the trainer process:
-
-```makefile
-# Existing host's makefile:
-OVERLAY_ROOT ?= ../ps5-overlay
-CPPFLAGS += -I$(OVERLAY_ROOT)/include
-LDLIBS += $(OVERLAY_ROOT)/lib/libps5-overlay.a
-```
-
-The existing host is responsible for the execution environment and Mono symbols. The library itself does not install the update callback. Alternatively copy the header and compile the implementation macro in your host's dedicated `.cpp` file.
-
-## Reference and limitations
-
-The supplied Phantom v1.0.0 source performs native rendering with Mono PUI `Label`, `ImageBox`, `Texture2D`, `ImageAsset`, `AppendChild` and `RemoveFromParent` calls. Its `draw_ghost_menu()` function in `priority/ui-full-preview.inc` retains widgets and applies changes from ShellUI `Application.Update`. Our implementation follows that rendering approach with a generic immediate-style submission API instead of its fixed game-specific menu. We use the managed invocation API for scalar property setters; the original used compiled direct thunks. Hardware behavior of this simplification needs validation.
-
-The reference was reported working on firmware 13.60; this does not establish that ps5-overlay will work on that or any other firmware. The host mock is a lifecycle and API test. It is not evidence of a working PS5 display path, ABI compatibility, performance, or safety of any external loader.
-
-Future rendering-only additions can include line/border helpers, clipping, text measurement and automatic layouts. Interactive controls, host integration, input dispatch and trainer IPC are intentionally outside the current rendering-only release.
+This conservative recovery boundary is deliberate until the consolidated
+build is verified on the real console.
