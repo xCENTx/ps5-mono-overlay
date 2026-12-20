@@ -79,6 +79,16 @@ int main()
         }
         else
         {
+            if (GetLastError()==Error::SystemUiActive)
+            {
+                // The system overlay is intentional, not a dead controller.
+                if (menu.visible) std::puts("System UI active; menu hidden.");
+                menu.visible=false;
+                lastConnected=now;
+                connectedBefore=false;
+                usleep(16000);
+                continue;
+            }
             if (connectedBefore) std::puts("Controller unavailable or focus lost; hiding menu.");
             if (menu.visible && hasFrame && !HasInputCapture()) menu.visible=false;
             connectedBefore=false;

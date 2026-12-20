@@ -44,3 +44,13 @@ minimal implementations. No game-input hooks are included.
 The adapted source in `src/focus.cpp` and `src/FocusLease.hpp` retains
 GPL-3.0-or-later licensing. Kabuki's separate PUI key-event interception,
 game-specific code, artwork and plugins are not included.
+
+## System overlay status observation
+
+- [PS5Upload Play](https://github.com/phantomptr/ps5upload/blob/592ca51362fe22bdc11ca702890b7969c08d7a21/apps/play/src/ps5/main.cpp):
+  PS5 system-service status query and overlaid/background flags.
+- [Unofficial PS5 Stremio port](https://github.com/Sp9nky/unofficial-stremio-ps5-port/blob/b8444a661b0b304d1298463151065297840c15e9/gl/system_status.cpp):
+  corroborating status record layout and conservative diagnostics.
+
+NightFyre's overlay dismissal and deferred focus restoration are original
+integrations. Neither app's code, UI, nor assets are included.

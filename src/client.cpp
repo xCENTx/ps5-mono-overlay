@@ -29,7 +29,7 @@ namespace NF::Overlay
         int lockFd = -1;
         bool connected = false;
         bool visible = false, inputEnabled = false, captureEnabled = false;
-        bool captureExitHook = false, captureOpening = false;
+        bool captureExitHook = false, captureOpening = false, systemDismissPending = false;
         Client::InputTracker inputTracker;
         std::uint64_t session = 0, sequence = 0, inputRefreshAt=0;
         Client::Frame frame;
@@ -54,7 +54,7 @@ namespace NF::Overlay
         void ReleaseClient()
         {
             frame.Cancel();
-            connected = visible = inputEnabled = captureEnabled = captureOpening = false;
+            connected = visible = inputEnabled = captureEnabled = captureOpening = systemDismissPending = false;
             inputTracker.Reset(); inputRefreshAt=0;
             if (lockFd >= 0) { close(lockFd); lockFd = -1; }
         }
@@ -152,9 +152,26 @@ namespace NF::Overlay
             if (drain) DrainMenuButtons();
             return Focus::Release();
         }
+        bool DismissForSystemUi(bool force=false)
+        {
+            // Hide before returning input to the system. Do not wait on a
+            // focus restore while Control Center still intentionally owns it.
+            if (force || visible || captureOpening || systemDismissPending)
+            {
+                frame.Cancel();
+                const bool removed=Command(Wire::Op::Hide);
+                const auto error=lastError;
+                captureOpening=false;
+                if (captureEnabled) Focus::Cancel();
+                systemDismissPending=!removed;
+                if (!removed) return Result(error);
+            }
+            return Result(Error::SystemUiActive);
+        }
         bool CaptureAfterRender(bool success)
         {
             if (!captureEnabled) return success;
+            if (Focus::SystemUiVisible()) return DismissForSystemUi(true);
             const auto error=lastError;
             if (success && visible && (captureOpening ? Focus::Renew() : Focus::Acquire()))
             {
@@ -246,6 +263,8 @@ namespace NF::Overlay
     {
         input={};
         if (!connected) return Result(Error::NotInitialized);
+        if ((captureEnabled && Focus::SystemUiVisible()) || systemDismissPending)
+            return DismissForSystemUi();
         const auto now=Now();
         if (!inputEnabled || now>=inputRefreshAt)
         {
@@ -265,6 +284,17 @@ namespace NF::Overlay
             if (captureEnabled && (captureOpening || visible || Focus::Active())) (void)Hide();
             return Result(Error::TransportFailed);
         }
+        // Some pad providers expose PS, but retail system routing may
+        // intercept it. The independent system overlay flag covers that case.
+        if (visible && input.WasPressed(Button::PS))
+        {
+            std::puts("SYSTEM_UI PS button observed; dismissing overlay.");
+            input={}; return DismissForSystemUi();
+        }
+        if (captureEnabled && Focus::SystemUiVisible())
+        {
+            input={}; return DismissForSystemUi();
+        }
         if (captureEnabled && captureOpening && (!visible || !input.connected || !Focus::Renew()))
         {
             input={};
@@ -273,7 +303,13 @@ namespace NF::Overlay
         }
         return Result(Error::None);
     }
-    bool BeginFrame() { return connected ? Result(frame.Begin()) : Result(Error::NotInitialized); }
+    bool BeginFrame()
+    {
+        if (!connected) return Result(Error::NotInitialized);
+        if ((captureEnabled && Focus::SystemUiVisible()) || systemDismissPending)
+            return DismissForSystemUi();
+        return Result(frame.Begin());
+    }
     bool DrawRect(const char* id,float x,float y,float w,float h,Color c)
     { return connected ? Result(frame.Rect(id,x,y,w,h,c)) : Result(Error::NotInitialized); }
     bool DrawText(const char* id,float x,float y,const char* value,int size,Color c)
@@ -296,6 +332,8 @@ namespace NF::Overlay
     bool Show()
     {
         if (!connected || frame.IsOpen()) return Control(Wire::Op::Show);
+        if ((captureEnabled && Focus::SystemUiVisible()) || systemDismissPending)
+            return DismissForSystemUi();
         return CaptureAfterRender(Control(Wire::Op::Show));
     }
     bool Hide()
@@ -345,6 +383,7 @@ namespace NF::Overlay
             case Error::ProtocolError: return "Incompatible or malformed overlay message";
             case Error::FocusUnavailable: return "Controller focus could not be verified";
             case Error::FocusCleanupPending: return "Controller focus restoration pending";
+            case Error::SystemUiActive: return "System UI active; overlay dismissed";
         }
         return "Unknown error";
     }

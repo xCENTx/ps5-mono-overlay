@@ -4,6 +4,7 @@
 // No game/ShellCore writes or code hooks. Only the native focus setter.
 #include "FocusGuard.hpp"
 #include "FocusLease.hpp"
+#include "SystemUiStatus.hpp"
 #include "pbz-paths.h"
 #include "stable_sampler/proc_rw_v960.hpp"
 #include <atomic>
@@ -20,6 +21,7 @@ extern "C" {
 #include <ps5/kernel.h>
 #include <ps5/mdbg.h>
 int sceLncUtilInitialize();
+int sceSystemServiceGetStatus(void* status);
 int sceLncUtilSetControllerFocus(int app);
 int sceKernelGetAppInfo(pid_t,void*);
 }
@@ -176,6 +178,7 @@ namespace NF::Overlay::Focus
 
         enum Phase : int { Idle, Acquiring, Held, Restoring, Failed };
         std::atomic<int> ready{0}, phase{Idle};
+        std::atomic<SystemUi> systemUi{SystemUi::Unknown};
         std::atomic<bool> stop{false}, requested{false};
         std::atomic<std::uint64_t> deadline{0};
         std::atomic<unsigned> generation{0}, processed{0};
@@ -191,26 +194,48 @@ namespace NF::Overlay::Focus
                 ready=-1; return nullptr;
             }
             Lease lease({&native,SnapshotNative,SetNative,native.shell});
-            ready=1;
             unsigned attempted=0;
-            std::uint64_t nextVerify=0;
+            std::uint64_t nextVerify=0, nextStatus=0;
+            SystemUi lastSample=SystemUi::Unknown;
+            bool firstStatus=true;
+            ready=1;
             while (!stop.load() || lease.Pending())
             {
                 const auto now=Now();
+                if (now && (firstStatus || now>=nextStatus))
+                {
+                    // Native read-only status: no system button interception.
+                    // Oversized aligned record, verified boolean interpretation.
+                    alignas(16) unsigned char raw[512]{};
+                    const int rc=sceSystemServiceGetStatus(raw);
+                    const auto sample=DecodeSystemUi(rc,raw,sizeof raw);
+                    if (firstStatus || sample!=lastSample)
+                    {
+                        Note("SYSTEM_UI status rc=0x%08x overlaid=%u background=%u decoded=%d",
+                             static_cast<unsigned>(rc),static_cast<unsigned>(raw[4]),
+                             static_cast<unsigned>(raw[5]),static_cast<int>(sample));
+                        lastSample=sample;
+                    }
+                    firstStatus=false;
+                    nextStatus=now+80;
+                    systemUi=UpdateSystemUi(systemUi.load(),sample);
+                }
+                const bool overlaid=SystemUiVisible();
+                if (overlaid) requested=false;
                 const auto gen=generation.load();
-                const bool want=!stop.load() && requested.load() && now && now<deadline.load();
+                const bool want=!overlaid && !stop.load() && requested.load() && now && now<deadline.load();
                 if (lease.Pending() && (!want || phase.load()!=Held ||
                     (now>=nextVerify && !lease.Verify())))
                 {
                     // A stale client, failed read or system focus change ends
                     // the opening. Do not automatically steal focus back.
                     requested=false; phase=Restoring;
-                    if (lease.Release())
+                    if (lease.Release(!overlaid))
                     {
                         phase=Idle;
                         Note("FOCUS released or relinquished.");
                     }
-                    else usleep(100000);
+                    else if (!overlaid) usleep(100000);
                 }
                 else if (lease.Pending() && now>=nextVerify) nextVerify=now+100;
                 if (want && requested.load() && !lease.Pending() && gen!=attempted)
@@ -256,6 +281,7 @@ namespace NF::Overlay::Focus
     {
         if (started) return ready.load()==1;
         ready=0; phase=Idle; stop=false; requested=false;
+        systemUi=SystemUi::Unknown;
         deadline=0; generation=0; processed=0;
         if (pthread_create(&worker,nullptr,Run,nullptr)!=0) return false;
         started=true;
@@ -265,7 +291,9 @@ namespace NF::Overlay::Focus
         if (ready.load()==-1) { pthread_join(worker,nullptr); started=false; }
         return false;
     }
-    bool Active() { return started && requested.load() && phase.load()==Held; }
+    bool SystemUiVisible() { return systemUi.load()==SystemUi::Overlaid; }
+    bool Active() { return started && !SystemUiVisible() && requested.load() && phase.load()==Held; }
+    void Cancel() { requested=false; }
     bool Renew()
     {
         if (!Active()) return false;
@@ -274,7 +302,7 @@ namespace NF::Overlay::Focus
     }
     bool Acquire()
     {
-        if (!started || ready.load()!=1) return false;
+        if (!started || ready.load()!=1 || SystemUiVisible()) return false;
         if (Active()) return Renew();
         if (!WaitForRelease()) return false;
         const auto now=Now(); if (!now) return false;

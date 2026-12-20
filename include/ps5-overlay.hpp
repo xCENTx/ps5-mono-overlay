@@ -39,7 +39,8 @@ namespace NF::Overlay
         TransportFailed,
         ProtocolError,
         FocusUnavailable,
-        FocusCleanupPending
+        FocusCleanupPending,
+        SystemUiActive
     };
 
     // Default static archive: call from a normal payload process, one client
@@ -50,7 +51,7 @@ namespace NF::Overlay
         L3=0x2, R3=0x4, Options=0x8, Up=0x10, Right=0x20,
         Down=0x40, Left=0x80, L2=0x100, R2=0x200,
         L1=0x400, R1=0x800, Triangle=0x1000, Circle=0x2000,
-        Cross=0x4000, Square=0x8000, TouchPad=0x100000
+        Cross=0x4000, Square=0x8000, PS=0x10000, TouchPad=0x100000
     };
     struct InputState
     {
@@ -632,6 +633,7 @@ namespace NF::Overlay
             case Error::ProtocolError: return "Incompatible or malformed overlay message";
             case Error::FocusUnavailable: return "Controller focus could not be verified";
             case Error::FocusCleanupPending: return "Controller focus restoration pending";
+            case Error::SystemUiActive: return "System UI active; overlay dismissed";
         }
         return "Unknown error";
     }
