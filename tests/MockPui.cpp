@@ -460,6 +460,15 @@ int main()
     sample.sampledAt++; sample.buttons=0;
     assert(tracker.Consume(sample,456,2006,input) && (input.released & Button::PS));
     assert(!input.WasPressed(Button::PS));
+    // Create/Share has a distinct bit from PS and menu buttons.
+    static_assert(Button::Share==0x00000001u);
+    sample.sampledAt++; sample.buttons=Button::Share | Button::Cross;
+    assert(tracker.Consume(sample,456,2007,input) && input.WasPressed(Button::Share));
+    assert(input.WasPressed(Button::PS | Button::Share) && !input.WasPressed(Button::PS));
+    assert(tracker.Consume(sample,456,2007,input) && !input.WasPressed(Button::PS | Button::Share));
+    sample.sampledAt++; sample.buttons=0;
+    assert(tracker.Consume(sample,456,2008,input) && (input.released & Button::Share));
+    assert(!input.WasPressed(Button::PS | Button::Share));
     // Opt-in input belongs to the current host session, including while hidden.
     command.header.session=789; command.header.sequence=1; command.header.op=Wire::Op::Hello;
     assert(host.Process(command).error==0 && host.InputOwner()==0);

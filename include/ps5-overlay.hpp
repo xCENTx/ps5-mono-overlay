@@ -40,7 +40,8 @@ namespace NF::Overlay
         ProtocolError,
         FocusUnavailable,
         FocusCleanupPending,
-        DismissedByPS
+        DismissedByPS,
+        DismissedByShare
     };
 
     // Default static archive: call from a normal payload process, one client
@@ -48,7 +49,7 @@ namespace NF::Overlay
     // Digital DualSense button masks. Input reading is opt-in.
     enum Button : std::uint32_t
     {
-        L3=0x2, R3=0x4, Options=0x8, Up=0x10, Right=0x20,
+        Share=0x1, L3=0x2, R3=0x4, Options=0x8, Up=0x10, Right=0x20,
         Down=0x40, Left=0x80, L2=0x100, R2=0x200,
         L1=0x400, R1=0x800, Triangle=0x1000, Circle=0x2000,
         Cross=0x4000, Square=0x8000, PS=0x10000, TouchPad=0x100000
@@ -64,8 +65,8 @@ namespace NF::Overlay
         // affect independent games or the PS5 system's controller routing.
         void Consume(std::uint32_t mask) { buttons &= ~mask; pressed &= ~mask; released &= ~mask; }
     };
-    // First call enables the host reader. In capture mode a PS press hides
-    // the menu and returns false with DismissedByPS on successful cleanup.
+    // First call enables the host reader. In capture mode PS/Create hides
+    // the menu and returns false with DismissedByPS or DismissedByShare.
     bool PollInput(InputState& input);
     // Opt-in native controller focus; supporting game scenes only.
     // Enable before drawing. Visibility changes acquire/release the lease.
@@ -636,6 +637,7 @@ namespace NF::Overlay
             case Error::FocusUnavailable: return "Controller focus could not be verified";
             case Error::FocusCleanupPending: return "Controller focus restoration pending";
             case Error::DismissedByPS: return "Menu dismissed by PS button";
+            case Error::DismissedByShare: return "Menu dismissed by Create/Share button";
         }
         return "Unknown error";
     }

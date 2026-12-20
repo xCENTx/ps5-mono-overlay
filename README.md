@@ -79,7 +79,7 @@ make controller-demo
 Deploy `bin/NightFyreControllerDemo.elf` **only in a safe/paused scene**.
 The consumer reads opt-in digital button snapshots with `PollInput(InputState&)`.
 Use D-pad Left + Options to toggle the menu, Up/Down to navigate, Cross to
-select, and Circle or PS to hide. Close removes the widgets and exits the demo,
+select, and Circle, PS or Create/Share to hide. Close removes the widgets and exits the demo,
 leaving the reusable host resident. The original timed rendering demo
 remains available as `make demo`.
 
@@ -93,11 +93,12 @@ consumer process and expires its lease if polling stalls. On failed
 acquisition or loss of focus, the demo hides rather than proceeding with
 unowned navigation. No game executable or ShellCore code is patched.
 
-The PS button was observed in the 13.60 raw input diagnostic as `0x00010000`.
-In capture mode `PollInput` now hides on its press edge, using the existing
-hide and guarded restoration path rather than querying system UI status.
-PS itself is not intercepted. Control Center behavior with this dismissal
-still needs console validation.
+The PS button was observed in the 13.60 raw input diagnostic as `0x00010000`;
+PS dismissal was subsequently verified on console. In capture mode `PollInput`
+hides on PS or Create/Share (`0x00000001`, see [Octet pad mapping](https://github.com/sub0x00001/octet/blob/main/src/pad.h))
+press edges, using the existing hide and guarded restoration path rather than
+querying system UI status. Neither system button is intercepted. Create/Share
+dismissal still needs console validation on 13.60.
 
 This is the focus-transfer part of Kabuki, **not its ShellUI key-event gate**.
 It is restricted to the exact 13.60 fingerprint profile. Home/system dialogs

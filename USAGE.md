@@ -60,7 +60,8 @@ Never expose its files over an untrusted network.
 not the UI thread. Poll at about 60 Hz. The snapshot contains digital
 `buttons`, `pressed`, `released` and `connected`. A false return means
 no valid, fresh snapshot is available or a captured menu was dismissed by
-PS (`GetLastError()==Error::DismissedByPS`); a true return with `connected=false`
+PS or Create/Share (`Error::DismissedByPS` or `Error::DismissedByShare`);
+a true return with `connected=false`
 means no usable controller. Initial attachment and reconnection establish
 a baseline without synthetic press events. The helper
 `input.ChordPressed(Button::Left | Button::Options)` fires on a chord edge,
@@ -94,14 +95,17 @@ if the controller is already owned by ShellUI, either owner is invalid,
 or the firmware/profile cannot be verified. Application and controller
 ownership are stored separately, as in Kabuki.
 
-`Button::PS` (`0x00010000`) was confirmed in a raw pad trace on 13.60.
-When capture is active, its press edge takes priority over other menu inputs:
+`Button::PS` (`0x00010000`) was confirmed in a raw pad trace on 13.60 and
+PS dismissal was tested on the console. `Button::Share` (DualSense Create)
+(`0x00000001`) follows the [Octet pad mapping](https://github.com/sub0x00001/octet/blob/main/src/pad.h)
+and is awaiting a 13.60 hardware check.
+When capture is active, either press edge takes priority over other menu inputs:
 `PollInput` clears the returned input, hides the widgets, and invokes normal
 conditional focus restoration. On success it returns false with
-`Error::DismissedByPS`; callers should mark their local menu hidden and wait
-for an explicit reopen. PS is not blocked, and no new system-status call is
-made. Without capture, the raw PS edge remains available to the caller.
-The dismissal behavior itself still requires console validation.
+`Error::DismissedByPS` or `Error::DismissedByShare`; callers should mark their
+local menu hidden and wait for an explicit reopen. Neither system button is
+blocked, and no new system-status call is made. Without capture, raw system
+button edges remain available to the caller.
 
 The guardian serializes the native calls, observes owner changes and
 releases on a 3.5-second polling timeout or application/focus change.
